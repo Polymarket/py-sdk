@@ -15,7 +15,6 @@ from eth_account import Account
 
 from polymarket import (
     AsyncSecureClient,
-    BuilderApiKey,
     Environment,
     PlatformApiKey,
     PublicClient,
@@ -64,7 +63,6 @@ def sent_requests(monkeypatch: pytest.MonkeyPatch) -> Iterator[list[_Sent]]:
 def test_platform_key_attributes_sign_in_and_requests_but_not_session_upkeep(
     deposit_wallet_private_key: str,
     deposit_wallet_address: str,
-    builder_api_key: BuilderApiKey,
     platform_api_key: PlatformApiKey,
     integration_environment: Environment,
     sent_requests: list[_Sent],
@@ -73,7 +71,6 @@ def test_platform_key_attributes_sign_in_and_requests_but_not_session_upkeep(
         client = await AsyncSecureClient.create(
             private_key=deposit_wallet_private_key,
             wallet=deposit_wallet_address,
-            api_key=builder_api_key,
             platform_api_key=platform_api_key,
             environment=integration_environment,
         )
@@ -95,11 +92,9 @@ def test_platform_key_attributes_sign_in_and_requests_but_not_session_upkeep(
     assert key_for("/v1/auth/logout") == {None}
     orders = [sent for sent in sent_requests if sent.path == "/v1/me/orders"]
     assert orders
-    # Builder signing still accompanies the key on account requests.
+    # Account requests carry the key and the session, and no builder signing.
     assert all(
-        sent.platform_key == platform_api_key.key
-        and sent.builder_key == builder_api_key.key
-        and sent.bearer
+        sent.platform_key == platform_api_key.key and sent.builder_key is None and sent.bearer
         for sent in orders
     )
     # The client returned after the session ends keeps attributing requests.

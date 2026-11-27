@@ -115,7 +115,10 @@ from polymarket._internal.dispatch import (
 from polymarket._internal.environment import EnvironmentConfig, get_environment_config
 from polymarket._internal.eoa.broadcast import broadcast_eoa_call_sync
 from polymarket._internal.eoa.rpc import SyncJsonRpcClient
-from polymarket._internal.prediction_signing import build_api_key_headers
+from polymarket._internal.prediction_signing import (
+    build_api_key_headers,
+    validate_api_key_combination,
+)
 from polymarket._internal.wallet import (
     SignerType,
     WalletType,
@@ -753,12 +756,14 @@ class SecureClient:
                 Saved session credentials that are bound to a wallet keep it.
             credentials: Saved session or API credentials. Credentials that no longer
                 work raise instead of signing in again.
-            api_key: Optional builder or relayer key. The session already authorizes
-                gasless transactions, collateral return, and session-key changes; the
-                key adds its own authentication to them. A builder key also attributes
-                order, cancellation, and account requests.
+            api_key: Optional builder key. It signs gasless transaction, order,
+                cancellation, and account requests, and cannot be combined with a
+                Platform API Key. A relayer key is deprecated and ignored, because the
+                session already authorizes gasless transactions, collateral return,
+                and session-key changes.
             platform_api_key: Optional Platform API Key that attributes sign-in and
-                requests to your application. Keep it on the server.
+                requests to your application. Keep it on the server. Builder
+                attribution then comes from the session.
             nonce: Sign-in nonce. Cannot be combined with ``credentials``.
             on_credentials_changed: Called with the new credentials after each
                 renewal. It can run on a background thread. Exceptions it raises are
@@ -779,7 +784,8 @@ class SecureClient:
                 Experimental: may change in breaking ways, including patch releases.
 
         Raises:
-            UserInputError: If key material, wallet, nonce, or credentials are invalid.
+            UserInputError: If key material, wallet, nonce, or credentials are invalid, or
+                a Platform API Key is combined with a builder key.
             SigningError: If the ownership signature or proof cannot be produced.
             RequestRejectedError: If sign-in, the credential exchange, or the saved
                 session is rejected.
@@ -822,6 +828,7 @@ class SecureClient:
         # Without validation, saved session credentials are trusted as given and
         # no authentication or wallet request is made.
         _validate_nonce(nonce)
+        validate_api_key_combination(api_key, platform_api_key)
         if credentials is not None and nonce != 0:
             raise UserInputError("nonce cannot be combined with credentials.")
         if not validate_credentials and not isinstance(credentials, BearerCredentials):

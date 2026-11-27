@@ -90,9 +90,9 @@ connections use their own authentication only.
 
 Keep the key on the server.
 
-Gasless wallet operations run on the session alone, with or without a
-Platform API Key. A builder or relayer key passed as ``api_key`` adds its own
-authentication to them.
+Gasless wallet operations run on the session alone. A Platform API Key cannot be
+combined with a builder key passed as ``api_key``, and a relayer key is
+deprecated and ignored.
 
 .. autoclass:: polymarket.PlatformApiKey
 

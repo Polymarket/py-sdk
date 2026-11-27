@@ -1,5 +1,7 @@
 """Scoped session-key authorization and signing regression tests."""
 
+# pyright: reportDeprecated=false
+
 # pyright: reportPrivateUsage=false
 from __future__ import annotations
 

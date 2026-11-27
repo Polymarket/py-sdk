@@ -1,3 +1,4 @@
+# pyright: reportDeprecated=false
 import asyncio
 import os
 from collections.abc import AsyncGenerator, Callable, Iterator
@@ -175,13 +176,11 @@ def integration_environment() -> Environment:
 async def deposit_wallet_client(
     deposit_wallet_private_key: str,
     deposit_wallet_address: str,
-    relayer_api_key: RelayerApiKey,
     integration_environment: Environment,
 ) -> AsyncGenerator[AsyncSecureClient, None]:
     client = await AsyncSecureClient.create(
         private_key=deposit_wallet_private_key,
         wallet=deposit_wallet_address,
-        api_key=relayer_api_key,
         environment=integration_environment,
     )
     try:

@@ -5,6 +5,7 @@ from dataclasses import dataclass, field
 from typing import TypeAlias, cast
 
 from eth_utils.address import to_checksum_address
+from typing_extensions import deprecated
 
 from polymarket.errors import UserInputError
 from polymarket.types import EvmAddress
@@ -28,8 +29,11 @@ class BuilderApiKey:
         )
 
 
+@deprecated("The session authorizes gasless transactions; this key is ignored.", category=None)
 @dataclass(frozen=True, slots=True)
 class RelayerApiKey:
+    """Accepted for compatibility and ignored. The session authorizes gasless transactions."""
+
     key: str = field(repr=False)
     address: EvmAddress
 
@@ -53,7 +57,7 @@ class RelayerApiKey:
         )
 
 
-ApiKey: TypeAlias = BuilderApiKey | RelayerApiKey
+ApiKey: TypeAlias = BuilderApiKey | RelayerApiKey  # pyright: ignore[reportDeprecated]
 
 
 @dataclass(frozen=True, slots=True)

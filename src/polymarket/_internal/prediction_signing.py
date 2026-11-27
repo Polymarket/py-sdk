@@ -2,8 +2,8 @@
 
 An API key adds headers only to the operations of its credential family:
 
-- builder keys sign trading operations and builder RFQ writes;
-- keys that support gasless transactions sign wallet operations;
+- builder keys sign trading operations, builder RFQ writes, and wallet operations;
+- relayer keys are deprecated and sign nothing;
 - discovery, portfolio, and session requests carry no API-key headers.
 
 The signature covers the operation's canonical method, path, and exact body,
@@ -18,7 +18,13 @@ from dataclasses import dataclass
 from typing import Literal, assert_never
 
 from polymarket._internal.actions.relayer.auth import build_builder_key_headers
-from polymarket.auth import ApiKey, BuilderApiKey, RelayerApiKey
+from polymarket.auth import (
+    ApiKey,
+    BuilderApiKey,
+    PlatformApiKey,
+    RelayerApiKey,  # pyright: ignore[reportDeprecated]
+)
+from polymarket.errors import UserInputError
 
 _Family = Literal["trading", "builder-rfq", "wallet"]
 
@@ -220,9 +226,20 @@ def build_api_key_headers(
         return build_builder_key_headers(
             creds=api_key, method=operation.method, path=operation.path, body=operation.body
         )
-    if isinstance(api_key, RelayerApiKey):  # pyright: ignore[reportUnnecessaryIsInstance]
-        return {"RELAYER_API_KEY": api_key.key, "RELAYER_API_KEY_ADDRESS": str(api_key.address)}
+    if isinstance(api_key, RelayerApiKey):  # pyright: ignore[reportUnnecessaryIsInstance, reportDeprecated]
+        return {}
     assert_never(api_key)
+
+
+def validate_api_key_combination(
+    api_key: ApiKey | None, platform_api_key: PlatformApiKey | None
+) -> None:
+    """Reject a Platform API Key combined with a builder key."""
+    if platform_api_key is not None and isinstance(api_key, BuilderApiKey):
+        raise UserInputError(
+            "Pass either platform_api_key or a builder api_key, not both. "
+            "With a Platform API Key, builder attribution comes from the session."
+        )
 
 
 def _fill_path(template: str, segments: tuple[str, ...]) -> str:
@@ -238,10 +255,14 @@ def _signs(api_key: ApiKey, family: _Family, method: str) -> bool:
         case "builder-rfq":
             return is_builder_key and method != "GET"
         case "wallet":
-            # Builder and relayer keys both authorize gasless wallet operations.
-            return True
+            return is_builder_key
         case _ as unreachable:
             assert_never(unreachable)
 
 
-__all__ = ["SignedOperation", "build_api_key_headers", "build_signed_operation"]
+__all__ = [
+    "SignedOperation",
+    "build_api_key_headers",
+    "build_signed_operation",
+    "validate_api_key_combination",
+]
