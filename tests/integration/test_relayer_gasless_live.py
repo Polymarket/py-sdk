@@ -112,6 +112,7 @@ async def test_deposit_wallet_transfers_under_a_platform_key_without_a_submissio
     assert len(submissions) == 1
     request = submissions[0]
     assert request.headers.get("Authorization", "").startswith("Bearer ")
+    assert "X-API-Key" not in request.headers
     assert _submission_key_headers(request) == []
     assert isinstance(_builder_code_of(request), str)
 

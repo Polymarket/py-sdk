@@ -60,7 +60,7 @@ def sent_requests(monkeypatch: pytest.MonkeyPatch) -> Iterator[list[_Sent]]:
 
 @pytest.mark.integration
 @pytest.mark.metered
-def test_platform_key_attributes_sign_in_and_requests_but_not_session_upkeep(
+def test_platform_key_attributes_the_session_and_is_sent_only_to_establish_it(
     deposit_wallet_private_key: str,
     deposit_wallet_address: str,
     platform_api_key: PlatformApiKey,
@@ -92,10 +92,9 @@ def test_platform_key_attributes_sign_in_and_requests_but_not_session_upkeep(
     assert key_for("/v1/auth/logout") == {None}
     orders = [sent for sent in sent_requests if sent.path == "/v1/me/orders"]
     assert orders
-    # Account requests carry the key and the session, and no builder signing.
+    # Account requests carry only the session: no key and no builder signing.
     assert all(
-        sent.platform_key == platform_api_key.key and sent.builder_key is None and sent.bearer
-        for sent in orders
+        sent.platform_key is None and sent.builder_key is None and sent.bearer for sent in orders
     )
     # The client returned after the session ends keeps attributing requests.
     assert key_for("/v1/tags") == {platform_api_key.key}

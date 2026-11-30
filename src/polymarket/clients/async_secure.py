@@ -865,9 +865,10 @@ class AsyncSecureClient:
                 Platform API Key. A relayer key is deprecated and ignored, because the
                 session already authorizes gasless transactions, collateral return,
                 and session-key changes.
-            platform_api_key: Optional Platform API Key that attributes sign-in and
-                requests to your application. Keep it on the server. Builder
-                attribution then comes from the session.
+            platform_api_key: Optional Platform API Key that attributes the session
+                to your application. Keep it on the server. It is sent only while
+                establishing the session; later requests carry the session alone,
+                and builder attribution comes from the session.
             nonce: Sign-in nonce. Cannot be combined with ``credentials``.
             on_credentials_changed: Called with the new credentials after each
                 renewal. It can be a coroutine function, which runs as a task.
@@ -1129,7 +1130,7 @@ class AsyncSecureClient:
         predictions = AsyncTransport(
             base_url=config.predictions_url,
             logger=logger,
-            header_resolver=_make_predictions_header_resolver(session, api_key, platform_api_key),
+            header_resolver=_make_predictions_header_resolver(session, api_key),
             on_rate_limit_update=on_rate_limit_update,
             recover_expired_token=session.recover,
         )
@@ -4631,11 +4632,11 @@ def _make_api_key_header_resolver(
 
 
 def _make_predictions_header_resolver(
-    session: AsyncAuthSession, api_key: ApiKey | None, platform_api_key: PlatformApiKey | None
+    session: AsyncAuthSession, api_key: ApiKey | None
 ) -> _HeaderResolver:
     async def resolver(method: str, path: str, body: str | None) -> Mapping[str, str]:
-        headers = _identity_actions.build_platform_api_key_headers(platform_api_key, path=path)
-        headers.update(_identity_actions.build_bearer_headers((await session.ready()).access_token))
+        # The Platform API Key establishes the session; requests on it carry only the session.
+        headers = _identity_actions.build_bearer_headers((await session.ready()).access_token)
         if api_key is not None:
             headers.update(build_api_key_headers(api_key, method=method, path=path, body=body))
         return headers
