@@ -11,6 +11,9 @@ jobs:
   static-checks:
     name: Static Checks
     runs-on: ubuntu-latest
+    env:
+      UV_INDEX_CHAINGUARD_USERNAME: ${{ secrets.CHAINGUARD_PY_USERNAME }}
+      UV_INDEX_CHAINGUARD_PASSWORD: ${{ secrets.CHAINGUARD_PY_PASSWORD }}
 
     steps:
       - name: Checkout
@@ -47,6 +50,9 @@ jobs:
     name: Tests / Python ${{ matrix.python-version }}
     needs: static-checks
     runs-on: ubuntu-latest
+    env:
+      UV_INDEX_CHAINGUARD_USERNAME: ${{ secrets.CHAINGUARD_PY_USERNAME }}
+      UV_INDEX_CHAINGUARD_PASSWORD: ${{ secrets.CHAINGUARD_PY_PASSWORD }}
     strategy:
       fail-fast: false
       matrix:
