@@ -1,3 +1,4 @@
+# pyright: reportDeprecated=false
 import pytest
 
 from polymarket.auth import BuilderApiKey, RelayerApiKey

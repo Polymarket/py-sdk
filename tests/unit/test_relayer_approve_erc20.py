@@ -460,10 +460,10 @@ def test_wait_polls_until_confirmed() -> None:
     assert outcome.transaction_hash == "0x" + "11" * 32
 
 
-def test_approve_erc20_works_with_relayer_api_key() -> None:
+def test_approve_erc20_with_relayer_api_key_sends_no_key_headers() -> None:
     from eth_account import Account
 
-    from polymarket import RelayerApiKey
+    from polymarket import RelayerApiKey  # pyright: ignore[reportDeprecated]
     from polymarket._internal.wallet import derive_uups_deposit_wallet_address
 
     captured: list[httpx.Request] = []
@@ -477,7 +477,7 @@ def test_approve_erc20_works_with_relayer_api_key() -> None:
             private_key=PK_DEPLOY_WALLET,
             wallet=wallet,
             credentials=bearer_credentials_for(PK_DEPLOY_WALLET),
-            api_key=RelayerApiKey(key="rk", address=signer.address),
+            api_key=RelayerApiKey(key="rk", address=signer.address),  # pyright: ignore[reportDeprecated]
             validate_credentials=False,
         )
         install_relayer_routes(
@@ -503,5 +503,6 @@ def test_approve_erc20_works_with_relayer_api_key() -> None:
     asyncio.run(run())
     submit_calls = [r for r in captured if urlparse(str(r.url)).path == "/v1/wallets/transactions"]
     headers = submit_calls[0].headers
-    assert headers.get("RELAYER_API_KEY") == "rk"
-    assert "RELAYER_API_KEY_ADDRESS" in headers
+    assert headers.get("authorization", "").startswith("Bearer ")
+    assert "RELAYER_API_KEY" not in headers
+    assert "RELAYER_API_KEY_ADDRESS" not in headers

@@ -1,4 +1,9 @@
-from polymarket.auth import BearerCredentials, BuilderApiKey, PlatformApiKey, RelayerApiKey
+from polymarket.auth import (
+    BearerCredentials,
+    BuilderApiKey,
+    PlatformApiKey,
+    RelayerApiKey,  # pyright: ignore[reportDeprecated]
+)
 from polymarket.calls import TransactionCall
 from polymarket.clients import AsyncPublicClient, AsyncSecureClient, PublicClient, SecureClient
 from polymarket.environments import PRODUCTION, Environment
