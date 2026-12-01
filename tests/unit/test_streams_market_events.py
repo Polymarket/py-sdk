@@ -216,6 +216,14 @@ def test_check_order_book_update(
     assert check_order_book_update(current, update) is expected
 
 
+def test_check_order_book_update_keeps_resyncing_until_the_next_snapshot() -> None:
+    position = _at(5)
+
+    assert check_order_book_update(position, _at(7)) is OrderBookUpdateAction.RESYNC
+    assert check_order_book_update(position, _at(8)) is OrderBookUpdateAction.RESYNC
+    assert check_order_book_update(_at(10), _at(11)) is OrderBookUpdateAction.APPLY
+
+
 def test_last_trade_price_event_parses() -> None:
     event = parse_market_event(_LAST_TRADE)
     assert isinstance(event, MarketLastTradePriceEvent)

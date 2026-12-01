@@ -59,7 +59,8 @@ class OrderBookUpdateAction(StrEnum):
     IGNORE = "ignore"
     """The local book already reflects the update."""
     RESYNC = "resync"
-    """Updates were missed. Rebuild the local book from a new snapshot."""
+    """Updates were missed. Stop applying updates and rebuild the local book from
+    the next book event, for example by subscribing to the market again."""
 
 
 def check_order_book_update(
@@ -70,6 +71,9 @@ def check_order_book_update(
     Track the position per asset: set it from each book event's ``sequence`` and
     from each applied price change's ``sequence``. When either position is
     unknown, the update is applied.
+
+    Keep the position unchanged on ``RESYNC``. Every later update for that asset
+    then also returns ``RESYNC``, until the next book event replaces the position.
 
     Example::
 
@@ -86,7 +90,9 @@ def check_order_book_update(
                     if action is OrderBookUpdateAction.APPLY:
                         positions[change.asset_id] = change.sequence
                     elif action is OrderBookUpdateAction.RESYNC:
-                        positions.pop(change.asset_id, None)
+                        # Keep the position. Wait for the next book event,
+                        # for example by subscribing to the market again.
+                        pass
     """
     if current is None or update is None:
         return OrderBookUpdateAction.APPLY
