@@ -18,7 +18,10 @@ from polymarket.models.clob.market_events import (
     MarketResolvedEvent,
     MarketTickSizeChangeEvent,
     NewMarketEvent,
+    OrderBookSequence,
+    OrderBookUpdateAction,
     PriceChange,
+    check_order_book_update,
     parse_market_event,
 )
 
@@ -152,6 +155,65 @@ def test_price_change_event_parses_nested_changes() -> None:
     assert len(event.payload.price_changes) == 1
     assert event.payload.price_changes[0].token_id == "token-a"
     assert event.payload.price_changes[0].side == "BUY"
+
+
+_EPOCH = "6f9619ff-8b86-4d01-b42d-00c04fc964ff"
+
+
+def test_book_and_price_change_events_expose_the_book_sequence() -> None:
+    book = parse_market_event(
+        {**_BOOK, "hash": "", "publisher_epoch": _EPOCH, "level_mutation_seq": "7"}
+    )
+    change = parse_market_event(
+        {
+            **_PRICE_CHANGE,
+            "price_changes": [
+                {
+                    **_PRICE_CHANGE["price_changes"][0],
+                    "hash": "",
+                    "publisher_epoch": _EPOCH,
+                    "level_mutation_seq": "8",
+                }
+            ],
+        }
+    )
+
+    assert isinstance(book, MarketBookEvent)
+    assert isinstance(change, MarketPriceChangeEvent)
+    assert book.payload.sequence == OrderBookSequence(epoch=_EPOCH, value=7)
+    assert change.payload.price_changes[0].sequence == OrderBookSequence(epoch=_EPOCH, value=8)
+
+
+def test_book_sequence_is_none_when_the_epoch_is_empty() -> None:
+    book = parse_market_event({**_BOOK, "publisher_epoch": "", "level_mutation_seq": "0"})
+
+    assert isinstance(book, MarketBookEvent)
+    assert book.payload.sequence is None
+
+
+def _at(value: int, epoch: str = "epoch-1") -> OrderBookSequence:
+    return OrderBookSequence(epoch=epoch, value=value)
+
+
+@pytest.mark.parametrize(
+    ("current", "update", "expected"),
+    [
+        (_at(5), _at(6), OrderBookUpdateAction.APPLY),
+        (_at(5), _at(5), OrderBookUpdateAction.IGNORE),
+        (_at(5), _at(3), OrderBookUpdateAction.IGNORE),
+        (_at(5), _at(7), OrderBookUpdateAction.RESYNC),
+        (_at(5), _at(6, "epoch-2"), OrderBookUpdateAction.RESYNC),
+        (None, _at(9), OrderBookUpdateAction.APPLY),
+        (_at(5), None, OrderBookUpdateAction.APPLY),
+    ],
+    ids=("next", "same", "older", "skipped", "new-epoch", "unknown-book", "unsequenced"),
+)
+def test_check_order_book_update(
+    current: OrderBookSequence | None,
+    update: OrderBookSequence | None,
+    expected: OrderBookUpdateAction,
+) -> None:
+    assert check_order_book_update(current, update) is expected
 
 
 def test_last_trade_price_event_parses() -> None:

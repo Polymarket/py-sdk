@@ -157,6 +157,26 @@ def test_parse_order_response_rejects_non_string_amounts(amount: object) -> None
         parse_order_response(raw)
 
 
+def test_parse_order_response_keeps_order_canceled_at_placement() -> None:
+    parsed = parse_order_response(
+        {
+            "errorMsg": "",
+            "makingAmount": "2.5",
+            "orderID": "ord-3",
+            "status": "canceled",
+            "success": True,
+            "takingAmount": "5",
+            "tradeIDs": ["t1"],
+        }
+    )
+
+    assert isinstance(parsed, AcceptedOrder)
+    assert parsed.order_id == "ord-3"
+    assert parsed.status == "canceled"
+    assert parsed.making_amount == Decimal("2.5")
+    assert parsed.trade_ids == ("t1",)
+
+
 def test_parse_order_response_recognizes_accepted_payload() -> None:
     raw = {
         "errorMsg": "",

@@ -10,7 +10,7 @@ from polymarket.models.base import BaseModel
 from polymarket.models.types import OrderId
 from polymarket.types import TransactionHash
 
-OrderPostStatus: TypeAlias = Literal["live", "matched", "delayed"]
+OrderPostStatus: TypeAlias = Literal["live", "matched", "delayed", "canceled"]
 OrderResponseErrorCode: TypeAlias = Literal[
     "unmatched",
     "market_not_ready",
@@ -24,7 +24,7 @@ OrderResponseErrorCode: TypeAlias = Literal[
     "unknown",
 ]
 
-_ORDER_POST_STATUSES: frozenset[str] = frozenset({"live", "matched", "delayed"})
+_ORDER_POST_STATUSES: frozenset[str] = frozenset({"live", "matched", "delayed", "canceled"})
 
 _FOK_NOT_FILLED_MSG = "order couldn't be fully filled. FOK orders are fully filled or killed."
 _FAK_NOT_FILLED_MSG = (
@@ -68,6 +68,9 @@ class AcceptedOrder(BaseModel):
     the settlement transaction hashes of those fills on a best-effort basis:
     settlement happens asynchronously, so it can be empty even when the order
     matched. Use ``wait_for_order_fill_settlement`` to obtain hashes reliably.
+
+    ``status`` is ``"canceled"`` when the order was canceled at placement; fills
+    that occurred before the cancellation are still reported.
     """
 
     ok: Literal[True] = True
