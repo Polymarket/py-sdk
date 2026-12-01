@@ -2,6 +2,11 @@ name: Verify
 
 on:
   workflow_call:
+    secrets:
+      CHAINGUARD_PY_USERNAME:
+        required: true
+      CHAINGUARD_PY_PASSWORD:
+        required: true
   workflow_dispatch:
 
 permissions:

@@ -11,7 +11,9 @@ jobs:
   verify:
     name: Verify
     uses: ./.github/workflows/verify.yml
-    secrets: inherit
+    secrets:
+      CHAINGUARD_PY_USERNAME: ${{ secrets.CHAINGUARD_PY_USERNAME }}
+      CHAINGUARD_PY_PASSWORD: ${{ secrets.CHAINGUARD_PY_PASSWORD }}
 
   integration:
     name: Integration
