@@ -43,3 +43,27 @@ async def run_session_key_operation_when_ready(
                 raise
             await asyncio.sleep(2)
     raise AssertionError("unreachable")
+
+
+def run_session_key_operation_when_ready_sync(operation: Callable[[], _Result]) -> _Result:
+    """Run a sync session-key operation, retrying as ``run_session_key_operation_when_ready``."""
+    rate_limit_deadline: float | None = None
+    for attempt in range(_WALLET_ACTION_MAX_ATTEMPTS):
+        try:
+            return operation()
+        except RateLimitError as error:
+            now = time.monotonic()
+            if rate_limit_deadline is None:
+                rate_limit_deadline = now + _RATE_LIMIT_BUDGET_S
+            wait = _RATE_LIMIT_DEFAULT_WAIT_S if error.retry_after is None else error.retry_after
+            if now + wait > rate_limit_deadline or attempt == _WALLET_ACTION_MAX_ATTEMPTS - 1:
+                raise
+            time.sleep(wait)
+        except RequestRejectedError as error:
+            if (
+                _WALLET_IN_FLIGHT_RE.search(str(error)) is None
+                or attempt == _WALLET_ACTION_MAX_ATTEMPTS - 1
+            ):
+                raise
+            time.sleep(2)
+    raise AssertionError("unreachable")

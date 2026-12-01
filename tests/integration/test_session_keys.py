@@ -1,11 +1,15 @@
 # pyright: reportDeprecated=false
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import re
 
 import pytest
-from _session_keys import run_session_key_operation_when_ready
+from _session_keys import (
+    run_session_key_operation_when_ready,
+    run_session_key_operation_when_ready_sync,
+)
 from eth_account import Account
 
 from polymarket import (
@@ -14,10 +18,13 @@ from polymarket import (
     BuilderApiKey,
     Environment,
     Market,
+    PlatformApiKey,
     RelayerApiKey,
+    SecureClient,
     SessionKeyKnownScope,
     UserInputError,
 )
+from polymarket._internal.actions import identity
 
 pytestmark = pytest.mark.anyio
 
@@ -131,3 +138,130 @@ async def test_session_key_authorizes_lists_trades_and_revokes(
                     )
         finally:
             await deposit_wallet_client.close()
+
+
+@pytest.mark.integration
+@pytest.mark.metered
+@pytest.mark.usefixtures("serial_session_key_wallet")
+@pytest.mark.parametrize("with_platform_key", [False, True], ids=["no_key", "platform_api_key"])
+async def test_restored_session_authorizes_and_revokes_a_session_key(
+    with_platform_key: bool,
+    request: pytest.FixtureRequest,
+    deposit_wallet_private_key: str,
+    deposit_wallet_address: str,
+    integration_environment: Environment,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Live side effects: opens a session, restores it, authorizes an ephemeral
+    # session key with the default scopes and revokes it. Places no order.
+    platform_api_key: PlatformApiKey | None = (
+        request.getfixturevalue("platform_api_key") if with_platform_key else None
+    )
+    session_address = Account.create().address
+
+    initial = await AsyncSecureClient.create(
+        private_key=deposit_wallet_private_key,
+        wallet=deposit_wallet_address,
+        platform_api_key=platform_api_key,
+        environment=integration_environment,
+    )
+    restored: AsyncSecureClient | None = None
+    authorization_attempted = False
+    revocation_accepted = False
+    try:
+
+        def refuse_to_sign(*_: object, **__: object) -> str:
+            raise AssertionError("restoring a session must not ask the wallet to sign in")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(identity, "sign_ownership_challenge", refuse_to_sign)
+            restored = await AsyncSecureClient.create(
+                private_key=deposit_wallet_private_key,
+                wallet=deposit_wallet_address,
+                credentials=initial.credentials,
+                platform_api_key=platform_api_key,
+                environment=integration_environment,
+            )
+        owner = restored
+
+        authorization_attempted = True
+        authorization = await run_session_key_operation_when_ready(
+            lambda: owner.authorize_session_key(address=session_address)
+        )
+        assert authorization.session_key.address.lower() == session_address.lower()
+        assert authorization.session_key.scopes == (SessionKeyKnownScope.ALL,)
+        assert authorization.session_key in await owner.fetch_session_keys()
+
+        await run_session_key_operation_when_ready(
+            lambda: owner.revoke_session_key(address=session_address)
+        )
+        revocation_accepted = True
+        assert all(
+            session_key.address.lower() != session_address.lower()
+            for session_key in await owner.fetch_session_keys()
+        )
+    finally:
+        try:
+            # Best-effort cleanup only runs after a failure; keep that error visible.
+            if restored is not None and authorization_attempted and not revocation_accepted:
+                cleanup_owner = restored
+                with contextlib.suppress(Exception):
+                    await run_session_key_operation_when_ready(
+                        lambda: cleanup_owner.revoke_session_key(address=session_address)
+                    )
+        finally:
+            # Both clients share one session, so the second logout may be rejected.
+            await asyncio.gather(
+                *(
+                    client.end_authentication()
+                    for client in (restored, initial)
+                    if client is not None
+                ),
+                return_exceptions=True,
+            )
+
+
+@pytest.mark.integration
+@pytest.mark.metered
+@pytest.mark.usefixtures("serial_session_key_wallet")
+def test_sync_session_key_authorizes_lists_and_revokes(
+    deposit_wallet_private_key: str,
+    deposit_wallet_address: str,
+    integration_environment: Environment,
+) -> None:
+    # Live side effects: authorizes an ephemeral session key with the default
+    # scopes on the session alone and revokes it. Places no order.
+    session_address = Account.create().address
+    client = SecureClient.create(
+        private_key=deposit_wallet_private_key,
+        wallet=deposit_wallet_address,
+        environment=integration_environment,
+    )
+    authorization_attempted = False
+    revocation_accepted = False
+    try:
+        authorization_attempted = True
+        authorization = run_session_key_operation_when_ready_sync(
+            lambda: client.authorize_session_key(address=session_address)
+        )
+        assert authorization.transaction.transaction_id is not None
+        assert authorization.session_key.address.lower() == session_address.lower()
+        assert authorization.session_key in client.fetch_session_keys()
+
+        run_session_key_operation_when_ready_sync(
+            lambda: client.revoke_session_key(address=session_address)
+        )
+        revocation_accepted = True
+        assert all(
+            session_key.address.lower() != session_address.lower()
+            for session_key in client.fetch_session_keys()
+        )
+    finally:
+        try:
+            if authorization_attempted and not revocation_accepted:
+                with contextlib.suppress(Exception):
+                    run_session_key_operation_when_ready_sync(
+                        lambda: client.revoke_session_key(address=session_address)
+                    )
+        finally:
+            client.end_authentication()
