@@ -69,8 +69,8 @@ class AcceptedOrder(BaseModel):
     settlement happens asynchronously, so it can be empty even when the order
     matched. Use ``wait_for_order_fill_settlement`` to obtain hashes reliably.
 
-    ``status`` is ``"canceled"`` when the order was canceled at placement; fills
-    that occurred before the cancellation are still reported.
+    ``status`` is ``"canceled"`` when the order was canceled at placement without
+    filling, for example by self-trade prevention. It does not rest on the book.
     """
 
     ok: Literal[True] = True

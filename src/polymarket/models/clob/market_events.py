@@ -70,6 +70,23 @@ def check_order_book_update(
     Track the position per asset: set it from each book event's ``sequence`` and
     from each applied price change's ``sequence``. When either position is
     unknown, the update is applied.
+
+    Example::
+
+        positions: dict[str, OrderBookSequence | None] = {}
+
+        async for event in stream:
+            if isinstance(event, MarketBookEvent):
+                positions[event.payload.asset_id] = event.payload.sequence
+            elif isinstance(event, MarketPriceChangeEvent):
+                for change in event.payload.price_changes:
+                    action = check_order_book_update(
+                        positions.get(change.asset_id), change.sequence
+                    )
+                    if action is OrderBookUpdateAction.APPLY:
+                        positions[change.asset_id] = change.sequence
+                    elif action is OrderBookUpdateAction.RESYNC:
+                        positions.pop(change.asset_id, None)
     """
     if current is None or update is None:
         return OrderBookUpdateAction.APPLY
@@ -99,6 +116,7 @@ class PriceChange(BaseModel):
     size: Decimal
     side: Literal["BUY", "SELL"]
     hash: str | None = None
+    """Legacy book hash. It can be empty; use ``sequence`` to detect missed updates."""
     best_bid: Decimal | None = None
     best_ask: Decimal | None = None
     sequence: OrderBookSequence | None = None
@@ -143,6 +161,7 @@ class MarketBookPayload(BaseModel):
     bids: tuple[OrderBookLevel, ...]
     asks: tuple[OrderBookLevel, ...]
     hash: str | None = None
+    """Legacy book hash. It can be empty; use ``sequence`` to detect missed updates."""
     timestamp: datetime | None = None
     min_order_size: Decimal | None = None
     tick_size: Decimal | None = None

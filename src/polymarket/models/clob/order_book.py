@@ -47,6 +47,9 @@ class OrderBook(BaseModel):
     neg_risk: bool
     last_trade_price: Decimal | None = None
     hash: str
+    """Legacy book hash. It can be empty, so do not rely on it to verify the book.
+    To detect missed updates on the market stream, use the ``sequence`` of book
+    events and price changes."""
 
     @computed_field
     @property

@@ -161,20 +161,20 @@ def test_parse_order_response_keeps_order_canceled_at_placement() -> None:
     parsed = parse_order_response(
         {
             "errorMsg": "",
-            "makingAmount": "2.5",
+            "makingAmount": "0",
             "orderID": "ord-3",
             "status": "canceled",
             "success": True,
-            "takingAmount": "5",
-            "tradeIDs": ["t1"],
+            "takingAmount": "0",
+            "tradeIDs": [],
         }
     )
 
     assert isinstance(parsed, AcceptedOrder)
     assert parsed.order_id == "ord-3"
     assert parsed.status == "canceled"
-    assert parsed.making_amount == Decimal("2.5")
-    assert parsed.trade_ids == ("t1",)
+    assert parsed.making_amount == Decimal("0")
+    assert parsed.trade_ids == ()
 
 
 def test_parse_order_response_recognizes_accepted_payload() -> None:
