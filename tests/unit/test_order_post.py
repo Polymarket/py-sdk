@@ -177,6 +177,39 @@ def test_parse_order_response_keeps_order_canceled_at_placement() -> None:
     assert parsed.trade_ids == ()
 
 
+def test_parse_order_response_keeps_order_id_of_order_canceled_after_placement() -> None:
+    parsed = parse_order_response(
+        {
+            "errorMsg": "order was canceled while held",
+            "makingAmount": "0",
+            "orderID": "ord-4",
+            "status": "canceled",
+            "success": True,
+            "takingAmount": "0",
+        }
+    )
+
+    assert isinstance(parsed, RejectedOrder)
+    assert parsed.code == "unknown"
+    assert parsed.order_id == "ord-4"
+
+
+def test_parse_order_response_omits_order_id_when_not_assigned() -> None:
+    parsed = parse_order_response(
+        {
+            "errorMsg": "invalid nonce",
+            "makingAmount": "0",
+            "orderID": "",
+            "status": "",
+            "success": False,
+            "takingAmount": "0",
+        }
+    )
+
+    assert isinstance(parsed, RejectedOrder)
+    assert parsed.order_id is None
+
+
 def test_parse_order_response_recognizes_accepted_payload() -> None:
     raw = {
         "errorMsg": "",

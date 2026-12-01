@@ -105,6 +105,9 @@ class RejectedOrder(BaseModel):
     ok: Literal[False] = False
     code: OrderResponseErrorCode
     message: str
+    order_id: OrderId | None = None
+    """Identifier the venue assigned to the order before it ended, when provided.
+    The order does not rest on the book."""
 
     def _repr_html_(self) -> str:
         from polymarket._jupyter import card, safe_html_repr
@@ -112,7 +115,10 @@ class RejectedOrder(BaseModel):
         @safe_html_repr
         def render(self: RejectedOrder) -> str:
             title = f"OrderResponse  ·  rejected  ·  {self.code}"
-            return card(title, rows=[("message", self.message)])
+            rows: list[tuple[str, str]] = [("message", self.message)]
+            if self.order_id is not None:
+                rows.append(("order_id", self.order_id))
+            return card(title, rows=rows)
 
         return render(self)
 
@@ -133,6 +139,7 @@ def normalize_order_response(raw: RawOrderResponse) -> OrderResponse:
     return RejectedOrder(
         code=_infer_error_code(raw),
         message=raw.error_msg or "Unknown order failure",
+        order_id=OrderId(raw.order_id) if raw.order_id else None,
     )
 
 
