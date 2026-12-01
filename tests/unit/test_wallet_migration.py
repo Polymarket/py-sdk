@@ -18,7 +18,7 @@ from eth_utils.crypto import keccak
 
 from polymarket import AsyncSecureClient, BearerCredentials, SecureClient
 from polymarket._internal.actions import wallet_migration
-from polymarket._internal.actions.identity import UPGRADE_PATH
+from polymarket._internal.actions.identity import BIND_PATH
 from polymarket._internal.environment import PRODUCTION_CONFIG, with_environment_config
 from polymarket._internal.wallet import (
     derive_beacon_deposit_wallet_address,
@@ -54,7 +54,7 @@ MIGRATION_WITH_A_LOST_ANSWER = [
     "/v1/wallets/migration/start",
     POLL_WAIT,
     "/v1/wallets/migration/execute",
-    UPGRADE_PATH,
+    BIND_PATH,
 ]
 LEFTOVER_SWEEP = [
     "/v1/wallets/migration/sweep/start",
@@ -171,7 +171,7 @@ def _route_a_migration_with_a_lost_answer(
 
     router.post(f"{AUTH}/v1/wallets/migration/start").mock(side_effect=start)
     router.post(f"{AUTH}/v1/wallets/migration/execute").mock(side_effect=execute)
-    router.post(f"{AUTH}{UPGRADE_PATH}").mock(side_effect=bind)
+    router.post(f"{AUTH}{BIND_PATH}").mock(side_effect=bind)
     return executes
 
 
