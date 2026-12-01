@@ -2,11 +2,14 @@
 
 Side effects: each metered test opens its own sessions and revokes them when it
 ends. The challenge and rejected sign-in tests open no session.
-The migration test creates or derives the signer's API credentials at a
-dedicated nonce and exchanges them; they are never revoked.
+The migration tests create or derive the signer's API credentials at a
+dedicated nonce and exchange them; they are never revoked.
+The rebind tests move the Deposit Wallet signer's session to the signer's own
+address and back; they place no orders.
 """
 
 import asyncio
+import contextlib
 import time
 
 import httpx
@@ -293,6 +296,199 @@ def test_ended_session_no_longer_restores_a_client(
         assert error.__cause__ is None
 
     asyncio.run(run())
+
+
+@pytest.mark.integration
+@pytest.mark.metered
+def test_sync_restored_session_reports_renewals_and_reads(
+    deposit_wallet_private_key: str,
+    deposit_wallet_address: str,
+    integration_environment: Environment,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    initial = SecureClient.create(
+        private_key=deposit_wallet_private_key,
+        wallet=deposit_wallet_address,
+        environment=integration_environment,
+    )
+    restored: SecureClient | None = None
+    try:
+        saved = initial.credentials
+        changes: list[BearerCredentials] = []
+
+        def refuse_to_sign(*_: object, **__: object) -> str:
+            raise AssertionError("restoring a session must not ask the wallet to sign in")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(identity, "sign_ownership_challenge", refuse_to_sign)
+            restored = SecureClient.create(
+                private_key=deposit_wallet_private_key,
+                wallet=deposit_wallet_address,
+                credentials=saved,
+                environment=integration_environment,
+                on_credentials_changed=changes.append,
+            )
+        restored.list_open_orders().first_page()
+
+        renewed = restored.refresh_credentials()
+        assert renewed == restored.credentials
+        # One renewal while restoring and one explicit.
+        assert changes == [changes[0], renewed]
+        # Renewal keeps the refresh token.
+        assert renewed.refresh_token == saved.refresh_token
+        claims = identity.parse_access_token_claims(renewed.access_token)
+        assert claims.wallet is not None
+        assert claims.wallet.lower() == deposit_wallet_address.lower()
+    finally:
+        # Both clients share one session, so the second logout may be rejected.
+        for client in (restored, initial):
+            if client is not None:
+                with contextlib.suppress(RequestRejectedError):
+                    client.end_authentication()
+
+
+@pytest.mark.integration
+@pytest.mark.metered
+def test_sync_saved_api_credentials_migrate_without_a_wallet_signature(
+    deposit_wallet_private_key: str,
+    deposit_wallet_address: str,
+    integration_environment: Environment,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    saved = _obtain_api_credentials(
+        integration_environment, identity.signer_from_private_key(deposit_wallet_private_key)
+    )
+
+    def refuse_to_sign(*_: object, **__: object) -> str:
+        raise AssertionError("migration must not ask the wallet to sign")
+
+    monkeypatch.setattr(identity, "sign_ownership_challenge", refuse_to_sign)
+
+    client = SecureClient.create(
+        private_key=deposit_wallet_private_key,
+        wallet=deposit_wallet_address,
+        credentials=saved,
+        environment=integration_environment,
+    )
+    try:
+        assert isinstance(client.credentials, BearerCredentials)
+        client.list_open_orders().first_page()
+    finally:
+        client.end_authentication()
+
+
+@pytest.mark.integration
+@pytest.mark.metered
+def test_sync_rebind_moves_the_session_between_wallets_of_the_signer(
+    deposit_wallet_private_key: str,
+    deposit_wallet_address: str,
+    integration_environment: Environment,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    signer = Account.from_key(deposit_wallet_private_key).address
+    changes: list[BearerCredentials] = []
+    client = SecureClient.create(
+        private_key=deposit_wallet_private_key,
+        wallet=deposit_wallet_address,
+        environment=integration_environment,
+        on_credentials_changed=changes.append,
+    )
+    try:
+        assert client.wallet_type == "DEPOSIT_WALLET"
+        refresh_token = client.credentials.refresh_token
+
+        def refuse_to_sign(*_: object, **__: object) -> str:
+            raise AssertionError("rebinding must not ask the wallet to sign in")
+
+        monkeypatch.setattr(identity, "sign_ownership_challenge", refuse_to_sign)
+
+        original = client
+        client = original.upgrade_credentials(wallet=signer)
+        # The new client owns the session, and the original one is closed.
+        with pytest.raises(RuntimeError):
+            _ = original.credentials
+        _assert_bound(client, wallet=signer, wallet_type="EOA", refresh_token=refresh_token)
+        assert changes[-1] == client.credentials
+        client.list_open_orders().first_page()
+
+        client = client.upgrade_credentials(wallet=deposit_wallet_address)
+        _assert_bound(
+            client,
+            wallet=deposit_wallet_address,
+            wallet_type="DEPOSIT_WALLET",
+            refresh_token=refresh_token,
+        )
+        assert changes[-1] == client.credentials
+        client.list_open_orders().first_page()
+
+        renewed = client.refresh_credentials()
+        renewed_wallet = identity.parse_access_token_claims(renewed.access_token).wallet
+        assert renewed_wallet is not None
+        assert renewed_wallet.lower() == deposit_wallet_address.lower()
+    finally:
+        client.end_authentication()
+
+
+@pytest.mark.integration
+@pytest.mark.metered
+def test_rebind_moves_the_session_between_wallets_of_the_signer(
+    deposit_wallet_private_key: str,
+    deposit_wallet_address: str,
+    integration_environment: Environment,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    signer = Account.from_key(deposit_wallet_private_key).address
+
+    async def run() -> None:
+        client = await AsyncSecureClient.create(
+            private_key=deposit_wallet_private_key,
+            wallet=deposit_wallet_address,
+            environment=integration_environment,
+        )
+        try:
+            assert client.wallet_type == "DEPOSIT_WALLET"
+            refresh_token = client.credentials.refresh_token
+
+            def refuse_to_sign(*_: object, **__: object) -> str:
+                raise AssertionError("rebinding must not ask the wallet to sign in")
+
+            monkeypatch.setattr(identity, "sign_ownership_challenge", refuse_to_sign)
+
+            original = client
+            client = await original.upgrade_credentials(wallet=signer)
+            with pytest.raises(RuntimeError):
+                _ = original.credentials
+            _assert_bound(client, wallet=signer, wallet_type="EOA", refresh_token=refresh_token)
+            await client.list_open_orders().first_page()
+
+            client = await client.upgrade_credentials(wallet=deposit_wallet_address)
+            _assert_bound(
+                client,
+                wallet=deposit_wallet_address,
+                wallet_type="DEPOSIT_WALLET",
+                refresh_token=refresh_token,
+            )
+            await client.list_open_orders().first_page()
+        finally:
+            await client.end_authentication()
+
+    asyncio.run(run())
+
+
+def _assert_bound(
+    client: SecureClient | AsyncSecureClient,
+    *,
+    wallet: str,
+    wallet_type: str,
+    refresh_token: str,
+) -> None:
+    claims = identity.parse_access_token_claims(client.credentials.access_token)
+    assert claims.wallet is not None
+    assert claims.wallet.lower() == wallet.lower()
+    assert client.wallet.lower() == wallet.lower()
+    assert client.wallet_type == wallet_type
+    # Binding keeps the refresh token.
+    assert client.credentials.refresh_token == refresh_token
 
 
 def _obtain_api_credentials(environment: Environment, signer: LocalAccount) -> ApiKeyCreds:
