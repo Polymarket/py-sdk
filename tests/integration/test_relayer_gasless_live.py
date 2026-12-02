@@ -263,3 +263,48 @@ def test_sync_secure_client_executes_gasless_transaction_for_safe_wallet(
             metadata="Test legacy Safe wallet sync gasless execution",
         )
         handle.wait()
+
+
+@pytest.mark.integration
+@pytest.mark.metered
+@pytest.mark.parametrize("api_key_fixture", [None, "relayer_api_key"])
+@pytest.mark.parametrize(
+    ("private_key_fixture", "wallet_fixture", "wallet_type"),
+    [
+        ("proxy_wallet_private_key", "proxy_wallet_address", "POLY_PROXY"),
+        ("safe_wallet_private_key", "safe_wallet_address", "GNOSIS_SAFE"),
+    ],
+)
+async def test_legacy_wallet_executes_gasless_transaction_without_a_builder_key(
+    api_key_fixture: str | None,
+    private_key_fixture: str,
+    wallet_fixture: str,
+    wallet_type: str,
+    integration_environment: Environment,
+    submissions: list[httpx.Request],
+    request: pytest.FixtureRequest,
+) -> None:
+    # Live side effect: submits an ERC-20 approval as a representative gasless transaction.
+    api_key = None if api_key_fixture is None else request.getfixturevalue(api_key_fixture)
+    client = await AsyncSecureClient.create(
+        private_key=request.getfixturevalue(private_key_fixture),
+        wallet=request.getfixturevalue(wallet_fixture),
+        api_key=api_key,
+        environment=integration_environment,
+    )
+    config = get_environment_config(integration_environment)
+    async with client:
+        assert client.wallet_type == wallet_type
+        handle = await client.approve_erc20(
+            token_address=config.collateral_token,
+            spender_address=config.standard_exchange,
+            amount=1,
+            metadata="Test legacy wallet gasless execution without a builder key",
+        )
+        await handle.wait()
+
+    assert len(submissions) == 1
+    submission = submissions[0]
+    assert submission.headers.get("Authorization", "").startswith("Bearer ")
+    assert "X-API-Key" not in submission.headers
+    assert _submission_key_headers(submission) == []

@@ -3,24 +3,28 @@
 Side effects: each metered test opens its own sessions and revokes them when it
 ends. The challenge and rejected sign-in tests open no session.
 The migration tests create or derive the signer's API credentials at a
-dedicated nonce and exchange them; they are never revoked.
+dedicated nonce and exchange them; they are never revoked. The rejected
+migration test sends random API credentials and opens no session.
 The rebind tests move the Deposit Wallet signer's session to the signer's own
 address and back; they place no orders.
 """
 
 import asyncio
+import base64
 import contextlib
-import time
+import secrets
+import uuid
 
 import httpx
 import pytest
+from _api_credentials import obtain_api_credentials
 from eth_account import Account
-from eth_account.signers.local import LocalAccount
 
 from polymarket import (
     ApiKeyCreds,
     AsyncSecureClient,
     BearerCredentials,
+    BuilderApiKey,
     Environment,
     PublicClient,
     RequestRejectedError,
@@ -30,9 +34,6 @@ from polymarket import (
 from polymarket._internal.actions import identity
 from polymarket._internal.environment import get_environment_config
 from polymarket._internal.wallet import derive_beacon_deposit_wallet_address
-
-# API credentials the migration test sets up for itself, apart from other keys of the signer.
-_MIGRATION_NONCE = 3
 
 
 @pytest.mark.integration
@@ -127,7 +128,7 @@ def test_saved_api_credentials_migrate_without_a_wallet_signature(
     integration_environment: Environment,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    saved = _obtain_api_credentials(
+    saved = obtain_api_credentials(
         integration_environment, identity.signer_from_private_key(deposit_wallet_private_key)
     )
 
@@ -355,7 +356,7 @@ def test_sync_saved_api_credentials_migrate_without_a_wallet_signature(
     integration_environment: Environment,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    saved = _obtain_api_credentials(
+    saved = obtain_api_credentials(
         integration_environment, identity.signer_from_private_key(deposit_wallet_private_key)
     )
 
@@ -375,6 +376,133 @@ def test_sync_saved_api_credentials_migrate_without_a_wallet_signature(
         client.list_open_orders().first_page()
     finally:
         client.end_authentication()
+
+
+@pytest.mark.integration
+@pytest.mark.metered
+def test_saved_api_credentials_migrate_under_a_builder_key_and_keep_builder_signed_reads(
+    deposit_wallet_private_key: str,
+    deposit_wallet_address: str,
+    builder_api_key: BuilderApiKey,
+    integration_environment: Environment,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    saved = obtain_api_credentials(
+        integration_environment, identity.signer_from_private_key(deposit_wallet_private_key)
+    )
+
+    def refuse_to_sign(*_: object, **__: object) -> str:
+        raise AssertionError("migration must not ask the wallet to sign")
+
+    monkeypatch.setattr(identity, "sign_ownership_challenge", refuse_to_sign)
+    reads: list[httpx.Request] = []
+    send = httpx.AsyncClient.send
+
+    async def observe(
+        self: httpx.AsyncClient, request: httpx.Request, **kwargs: object
+    ) -> httpx.Response:
+        if request.url.path == "/v1/me/orders":
+            reads.append(request)
+        return await send(self, request, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(httpx.AsyncClient, "send", observe)
+
+    async def run() -> None:
+        client = await AsyncSecureClient.create(
+            private_key=deposit_wallet_private_key,
+            wallet=deposit_wallet_address,
+            credentials=saved,
+            api_key=builder_api_key,
+            environment=integration_environment,
+        )
+        try:
+            assert isinstance(client.credentials, BearerCredentials)
+            await client.list_open_orders().first_page()
+        finally:
+            await client.end_authentication()
+
+    asyncio.run(run())
+
+    assert reads
+    for request in reads:
+        assert request.headers.get("Authorization", "").startswith("Bearer ")
+        assert request.headers.get("POLY_BUILDER_API_KEY") == builder_api_key.key
+
+
+@pytest.mark.integration
+@pytest.mark.metered
+@pytest.mark.parametrize(
+    ("private_key_fixture", "wallet_fixture", "wallet_type"),
+    [
+        ("safe_wallet_private_key", "safe_wallet_address", "GNOSIS_SAFE"),
+        ("proxy_wallet_private_key", "proxy_wallet_address", "POLY_PROXY"),
+    ],
+)
+def test_saved_api_credentials_of_a_legacy_wallet_account_migrate_without_a_wallet_signature(
+    private_key_fixture: str,
+    wallet_fixture: str,
+    wallet_type: str,
+    integration_environment: Environment,
+    monkeypatch: pytest.MonkeyPatch,
+    request: pytest.FixtureRequest,
+) -> None:
+    private_key: str = request.getfixturevalue(private_key_fixture)
+    wallet: str = request.getfixturevalue(wallet_fixture)
+    saved = obtain_api_credentials(
+        integration_environment, identity.signer_from_private_key(private_key)
+    )
+
+    def refuse_to_sign(*_: object, **__: object) -> str:
+        raise AssertionError("migration must not ask the wallet to sign")
+
+    monkeypatch.setattr(identity, "sign_ownership_challenge", refuse_to_sign)
+
+    async def run() -> None:
+        client = await AsyncSecureClient.create(
+            private_key=private_key,
+            wallet=wallet,
+            credentials=saved,
+            environment=integration_environment,
+        )
+        try:
+            assert client.wallet_type == wallet_type
+            claims = identity.parse_access_token_claims(client.credentials.access_token)
+            assert claims.wallet is not None
+            assert claims.wallet.lower() == wallet.lower()
+            await client.list_open_orders().first_page()
+        finally:
+            await client.end_authentication()
+
+    asyncio.run(run())
+
+
+@pytest.mark.integration
+def test_unknown_saved_api_credentials_are_rejected_without_a_wallet_signature(
+    deposit_wallet_private_key: str,
+    deposit_wallet_address: str,
+    integration_environment: Environment,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def refuse_to_sign(*_: object, **__: object) -> str:
+        raise AssertionError("migration must not ask the wallet to sign")
+
+    monkeypatch.setattr(identity, "sign_ownership_challenge", refuse_to_sign)
+    changes: list[BearerCredentials] = []
+    unknown = ApiKeyCreds(
+        key=str(uuid.uuid4()),
+        secret=base64.urlsafe_b64encode(secrets.token_bytes(32)).decode(),
+        passphrase=secrets.token_hex(32),
+    )
+
+    with pytest.raises(RequestRejectedError):
+        SecureClient.create(
+            private_key=deposit_wallet_private_key,
+            wallet=deposit_wallet_address,
+            credentials=unknown,
+            environment=integration_environment,
+            on_credentials_changed=changes.append,
+        )
+    assert changes == []
 
 
 @pytest.mark.integration
@@ -489,50 +617,3 @@ def _assert_bound(
     assert client.wallet_type == wallet_type
     # Binding keeps the refresh token.
     assert client.credentials.refresh_token == refresh_token
-
-
-def _obtain_api_credentials(environment: Environment, signer: LocalAccount) -> ApiKeyCreds:
-    """Obtain API credentials for ``signer`` directly from the trading service.
-
-    The SDK no longer manages these credentials, so the migration test sets them up itself.
-    """
-    config = get_environment_config(environment)
-    timestamp = str(int(time.time()))
-    signature = signer.sign_typed_data(
-        full_message={
-            "domain": {"name": "ClobAuthDomain", "version": "1", "chainId": config.chain_id},
-            "primaryType": "ClobAuth",
-            "types": {
-                "EIP712Domain": [
-                    {"name": "name", "type": "string"},
-                    {"name": "version", "type": "string"},
-                    {"name": "chainId", "type": "uint256"},
-                ],
-                "ClobAuth": [
-                    {"name": "address", "type": "address"},
-                    {"name": "timestamp", "type": "string"},
-                    {"name": "nonce", "type": "uint256"},
-                    {"name": "message", "type": "string"},
-                ],
-            },
-            "message": {
-                "address": signer.address,
-                "timestamp": timestamp,
-                "nonce": _MIGRATION_NONCE,
-                "message": "This message attests that I control the given wallet",
-            },
-        }
-    ).signature
-    headers = {
-        "POLY_ADDRESS": signer.address,
-        "POLY_SIGNATURE": "0x" + signature.hex(),
-        "POLY_TIMESTAMP": timestamp,
-        "POLY_NONCE": str(_MIGRATION_NONCE),
-    }
-    with httpx.Client(base_url=config.clob_url, timeout=30) as http:
-        response = http.post("/auth/api-key", headers=headers)
-        if not response.is_success:
-            response = http.get("/auth/derive-api-key", headers=headers)
-    assert response.is_success
-    body = response.json()
-    return ApiKeyCreds(key=body["apiKey"], secret=body["secret"], passphrase=body["passphrase"])

@@ -3,7 +3,8 @@
 Side effects: the session tests open sessions for the Deposit Wallet signer, and
 the browser sign-in and bind tests open one for a freshly generated account; all
 are revoked. The order test places one post-only order and cancels it. The
-challenge test only requests a sign-in challenge.
+challenge test only requests a sign-in challenge. The migration tests exchange
+the signer's API credentials, which are never revoked, for sessions that are.
 """
 
 import asyncio
@@ -13,6 +14,7 @@ from dataclasses import dataclass
 
 import httpx
 import pytest
+from _api_credentials import obtain_api_credentials
 from eth_account import Account
 
 from polymarket import (
@@ -250,6 +252,88 @@ def test_sync_platform_key_binds_a_wallet_and_keeps_the_application(
     # Binding is part of establishing the session, so it carries the key.
     assert _key_for(sent_requests, identity.BIND_PATH) == {platform_api_key.key}
     _assert_account_requests_carry_only_the_session(sent_requests, "/v1/me/orders")
+
+
+@pytest.mark.integration
+@pytest.mark.metered
+def test_platform_key_migrates_saved_api_credentials_and_attributes_the_session(
+    deposit_wallet_private_key: str,
+    deposit_wallet_address: str,
+    platform_api_key: PlatformApiKey,
+    integration_environment: Environment,
+    sent_requests: list[_Sent],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    saved = obtain_api_credentials(
+        integration_environment, identity.signer_from_private_key(deposit_wallet_private_key)
+    )
+
+    def refuse_to_sign(*_: object, **__: object) -> str:
+        raise AssertionError("migration must not ask the wallet to sign")
+
+    monkeypatch.setattr(identity, "sign_ownership_challenge", refuse_to_sign)
+    client = SecureClient.create(
+        private_key=deposit_wallet_private_key,
+        wallet=deposit_wallet_address,
+        credentials=saved,
+        platform_api_key=platform_api_key,
+        environment=integration_environment,
+    )
+    try:
+        claims = parse_access_token_claims(client.credentials.access_token)
+        client.list_open_orders().first_page()
+    finally:
+        client.end_authentication()
+
+    # Migration needs no challenge, and the key is sent only to establish the session.
+    assert _key_for(sent_requests, "/v1/auth/challenge") == set()
+    assert _key_for(sent_requests, identity.MIGRATE_PATH) == {platform_api_key.key}
+    _assert_account_requests_carry_only_the_session(sent_requests, "/v1/me/orders")
+    assert isinstance(claims.client_id, str)
+
+
+@pytest.mark.integration
+@pytest.mark.metered
+def test_platform_key_migrates_saved_api_credentials_without_a_wallet_then_binds_it(
+    deposit_wallet_private_key: str,
+    deposit_wallet_address: str,
+    platform_api_key: PlatformApiKey,
+    integration_environment: Environment,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    signer = identity.signer_from_private_key(deposit_wallet_private_key)
+    saved = obtain_api_credentials(integration_environment, signer)
+
+    def refuse_to_sign(*_: object, **__: object) -> str:
+        raise AssertionError("migrating and binding must not ask the wallet to sign")
+
+    monkeypatch.setattr(identity, "sign_ownership_challenge", refuse_to_sign)
+    with PublicClient(
+        environment=integration_environment, platform_api_key=platform_api_key
+    ) as backend:
+        migrated = backend.migrate_credentials(credentials=saved, signer_address=signer.address)
+    application = parse_access_token_claims(migrated.access_token).client_id
+    assert isinstance(application, str)
+
+    onboarding = SecureClient.create(
+        private_key=deposit_wallet_private_key,
+        credentials=migrated,
+        environment=integration_environment,
+        wallet_setup=False,
+    )
+    client = onboarding
+    try:
+        assert parse_access_token_claims(onboarding.credentials.access_token).wallet is None
+
+        client = onboarding.upgrade_credentials(wallet=deposit_wallet_address)
+        claims = parse_access_token_claims(client.credentials.access_token)
+        assert claims.wallet is not None
+        assert claims.wallet.lower() == deposit_wallet_address.lower()
+        # The bound session stays attributed to the application.
+        assert claims.client_id == application
+        client.list_open_orders().first_page()
+    finally:
+        client.end_authentication()
 
 
 @pytest.mark.integration
