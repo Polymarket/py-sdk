@@ -1,5 +1,21 @@
 # Changelog
 
+## [0.21.0](https://github.com/Polymarket/py-sdk/compare/polymarket-client-v0.20.1...polymarket-client-v0.21.0) (2026-11-30)
+
+
+### ⚠ BREAKING CHANGES
+
+* **streams:** use CryptoPriceSpec, CryptoTwapPriceSpec, and EquityPriceSpec with AsyncSecureClient. Live comment events have no replacement; list_comments() remains available.
+
+### Features
+
+* **streams:** remove RTDS streams ([#430](https://github.com/Polymarket/py-sdk/issues/430)) ([3f2b3f5](https://github.com/Polymarket/py-sdk/commit/3f2b3f5c3aa7c4683393890f6402c2df8562047b))
+
+
+### Bug Fixes
+
+* **client:** use JSON error identifiers as fallback codes ([0119cb0](https://github.com/Polymarket/py-sdk/commit/0119cb08cc0a6f5d34bb8f2b5e7e65f07b912fff))
+
 ## [0.20.1](https://github.com/Polymarket/py-sdk/compare/polymarket-client-v0.20.0...polymarket-client-v0.20.1) (2026-11-20)
 
 
