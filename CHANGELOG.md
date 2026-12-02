@@ -1,6 +1,6 @@
 # Changelog
 
-## [1.0.0](https://github.com/Polymarket/py-sdk/compare/polymarket-client-v0.20.1...polymarket-client-v1.0.0) (2026-11-30)
+## [0.21.0](https://github.com/Polymarket/py-sdk/compare/polymarket-client-v0.20.1...polymarket-client-v0.21.0) (2026-11-30)
 
 
 ### ⚠ BREAKING CHANGES
