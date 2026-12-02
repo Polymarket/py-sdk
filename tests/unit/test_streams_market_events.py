@@ -184,6 +184,50 @@ def test_book_and_price_change_events_expose_the_book_sequence() -> None:
     assert change.payload.price_changes[0].sequence == OrderBookSequence(epoch=_EPOCH, value=8)
 
 
+def test_book_sequence_reads_the_rust_feed_shape() -> None:
+    # Shape of a book frame on the Rust subscriptions feed, captured on preprod 2026-12-02.
+    book = parse_market_event(
+        {
+            **_BOOK,
+            "domain": 80002,
+            "engine_completed_at_ns": 1796200210185156489,
+            "event_index": 0,
+            "item_index": 0,
+            "level_mutation_seq": 4,
+            "publisher_epoch": _EPOCH,
+            "sequence": 8484659824,
+        }
+    )
+
+    assert isinstance(book, MarketBookEvent)
+    assert book.payload.sequence == OrderBookSequence(epoch=_EPOCH, value=4)
+
+
+def test_book_sequence_ignores_a_feed_counter_without_epoch() -> None:
+    book = parse_market_event({**_BOOK, "sequence": 8484659824})
+
+    assert isinstance(book, MarketBookEvent)
+    assert book.payload.sequence is None
+
+
+def test_price_change_sequence_reads_a_json_integer() -> None:
+    change = parse_market_event(
+        {
+            **_PRICE_CHANGE,
+            "price_changes": [
+                {
+                    **_PRICE_CHANGE["price_changes"][0],
+                    "publisher_epoch": _EPOCH,
+                    "level_mutation_seq": 5,
+                }
+            ],
+        }
+    )
+
+    assert isinstance(change, MarketPriceChangeEvent)
+    assert change.payload.price_changes[0].sequence == OrderBookSequence(epoch=_EPOCH, value=5)
+
+
 def test_book_sequence_is_none_when_the_epoch_is_empty() -> None:
     book = parse_market_event({**_BOOK, "publisher_epoch": "", "level_mutation_seq": "0"})
 
