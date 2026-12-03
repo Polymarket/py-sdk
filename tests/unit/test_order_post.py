@@ -157,7 +157,7 @@ def test_parse_order_response_rejects_non_string_amounts(amount: object) -> None
         parse_order_response(raw)
 
 
-def test_parse_order_response_keeps_order_canceled_at_placement() -> None:
+def test_parse_order_response_maps_order_canceled_at_placement_to_canceled() -> None:
     parsed = parse_order_response(
         {
             "errorMsg": "",
@@ -170,14 +170,10 @@ def test_parse_order_response_keeps_order_canceled_at_placement() -> None:
         }
     )
 
-    assert isinstance(parsed, AcceptedOrder)
-    assert parsed.order_id == "ord-3"
-    assert parsed.status == "canceled"
-    assert parsed.making_amount == Decimal("0")
-    assert parsed.trade_ids == ()
+    assert parsed == RejectedOrder(code="canceled", message="Order canceled at placement")
 
 
-def test_parse_order_response_keeps_order_id_of_order_canceled_after_placement() -> None:
+def test_parse_order_response_keeps_venue_message_of_order_canceled_after_hold() -> None:
     parsed = parse_order_response(
         {
             "errorMsg": "order was canceled while held",
@@ -189,25 +185,23 @@ def test_parse_order_response_keeps_order_id_of_order_canceled_after_placement()
         }
     )
 
-    assert isinstance(parsed, RejectedOrder)
-    assert parsed.code == "unknown"
-    assert parsed.order_id == "ord-4"
+    assert parsed == RejectedOrder(code="canceled", message="order was canceled while held")
 
 
-def test_parse_order_response_omits_order_id_when_not_assigned() -> None:
+def test_parse_order_response_prefers_specific_code_over_canceled() -> None:
     parsed = parse_order_response(
         {
-            "errorMsg": "invalid nonce",
+            "errorMsg": "order couldn't be fully filled. FOK orders are fully filled or killed.",
             "makingAmount": "0",
-            "orderID": "",
-            "status": "",
-            "success": False,
+            "orderID": "ord-5",
+            "status": "canceled",
+            "success": True,
             "takingAmount": "0",
         }
     )
 
     assert isinstance(parsed, RejectedOrder)
-    assert parsed.order_id is None
+    assert parsed.code == "fok_not_filled"
 
 
 def test_parse_order_response_recognizes_accepted_payload() -> None:

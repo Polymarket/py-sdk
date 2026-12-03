@@ -10,7 +10,7 @@ from polymarket.models.base import BaseModel
 from polymarket.models.types import OrderId
 from polymarket.types import TransactionHash
 
-OrderPostStatus: TypeAlias = Literal["live", "matched", "delayed", "canceled"]
+OrderPostStatus: TypeAlias = Literal["live", "matched", "delayed"]
 OrderResponseErrorCode: TypeAlias = Literal[
     "unmatched",
     "market_not_ready",
@@ -21,10 +21,11 @@ OrderResponseErrorCode: TypeAlias = Literal[
     "post_only_mode",
     "fok_not_filled",
     "fak_not_filled",
+    "canceled",
     "unknown",
 ]
 
-_ORDER_POST_STATUSES: frozenset[str] = frozenset({"live", "matched", "delayed", "canceled"})
+_ORDER_POST_STATUSES: frozenset[str] = frozenset({"live", "matched", "delayed"})
 
 _FOK_NOT_FILLED_MSG = "order couldn't be fully filled. FOK orders are fully filled or killed."
 _FAK_NOT_FILLED_MSG = (
@@ -68,9 +69,6 @@ class AcceptedOrder(BaseModel):
     the settlement transaction hashes of those fills on a best-effort basis:
     settlement happens asynchronously, so it can be empty even when the order
     matched. Use ``wait_for_order_fill_settlement`` to obtain hashes reliably.
-
-    ``status`` is ``"canceled"`` when the order was canceled at placement without
-    filling, for example by self-trade prevention. It does not rest on the book.
     """
 
     ok: Literal[True] = True
@@ -105,9 +103,6 @@ class RejectedOrder(BaseModel):
     ok: Literal[False] = False
     code: OrderResponseErrorCode
     message: str
-    order_id: OrderId | None = None
-    """Identifier the venue assigned to the order before it ended, when provided.
-    The order does not rest on the book."""
 
     def _repr_html_(self) -> str:
         from polymarket._jupyter import card, safe_html_repr
@@ -115,10 +110,7 @@ class RejectedOrder(BaseModel):
         @safe_html_repr
         def render(self: RejectedOrder) -> str:
             title = f"OrderResponse  ·  rejected  ·  {self.code}"
-            rows: list[tuple[str, str]] = [("message", self.message)]
-            if self.order_id is not None:
-                rows.append(("order_id", self.order_id))
-            return card(title, rows=rows)
+            return card(title, rows=[("message", self.message)])
 
         return render(self)
 
@@ -138,9 +130,14 @@ def normalize_order_response(raw: RawOrderResponse) -> OrderResponse:
         )
     return RejectedOrder(
         code=_infer_error_code(raw),
-        message=raw.error_msg or "Unknown order failure",
-        order_id=OrderId(raw.order_id) if raw.order_id else None,
+        message=raw.error_msg or _default_rejection_message(raw),
     )
+
+
+def _default_rejection_message(raw: RawOrderResponse) -> str:
+    if raw.status == "canceled":
+        return "Order canceled at placement"
+    return "Unknown order failure"
 
 
 def _is_accepted(raw: RawOrderResponse) -> bool:
@@ -160,6 +157,8 @@ def _infer_error_code(raw: RawOrderResponse) -> OrderResponseErrorCode:
         return mapped
     if "not enough balance / allowance" in raw.error_msg:
         return "not_enough_balance"
+    if raw.status == "canceled":
+        return "canceled"
     return "unknown"
 
 
