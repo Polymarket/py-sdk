@@ -52,7 +52,9 @@ async def test_fetch_rfq_status_rejects_unknown_rfq(
 
 # Combo-enabled markets churn as games resolve, so fixed legs go stale. Pick
 # two unrelated, liquid, mid-priced markets from the live catalog unless the
-# operator provides an explicit override.
+# operator provides an explicit override. Different slugs are not enough: two
+# candidates for the same office have unrelated slugs but cannot both win, so
+# the legs must also share no tag.
 async def _discover_combo_leg_position_ids(client: AsyncSecureClient) -> list[str] | None:
     page = await client.list_combo_markets(page_size=100).first_page()
     picked: list[ComboMarket] = []
@@ -60,15 +62,20 @@ async def _discover_combo_leg_position_ids(client: AsyncSecureClient) -> list[st
         price = market.outcomes.yes.price
         if price < Decimal("0.05") or price > Decimal("0.95") or market.volume <= 0:
             continue
-        if any(
-            market.slug.startswith(other.slug) or other.slug.startswith(market.slug)
-            for other in picked
-        ):
+        if any(_related(market, other) for other in picked):
             continue
         picked.append(market)
         if len(picked) == 2:
             return [str(item.outcomes.yes.position_id) for item in picked]
     return None
+
+
+def _related(market: ComboMarket, other: ComboMarket) -> bool:
+    return (
+        market.slug.startswith(other.slug)
+        or other.slug.startswith(market.slug)
+        or not set(market.tags).isdisjoint(other.tags)
+    )
 
 
 # Metered: creates a live combo RFQ, but does not accept it or execute an order.
