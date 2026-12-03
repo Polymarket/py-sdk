@@ -1190,16 +1190,14 @@ class AsyncSecureClient:
         """
         return self._ctx.session.credentials
 
-    async def refresh_credentials(self) -> BearerCredentials:
+    async def _refresh_credentials(self) -> BearerCredentials:
         """Renew the session now and return the renewed credentials.
 
-        Experimental: may change in breaking ways, including patch releases.
-
-        The client renews its session before the access token expires, so most
-        applications never call this. A call made while a renewal is in progress
-        joins it instead of starting another. ``on_credentials_changed`` receives
-        the renewed pair. A failure that ends the session also fails every later
-        authenticated request and ends authenticated subscriptions.
+        The client renews its session before the access token expires. A call
+        made while a renewal is in progress joins it instead of starting
+        another. ``on_credentials_changed`` receives the renewed pair. A failure
+        that ends the session also fails every later authenticated request
+        and ends authenticated subscriptions.
 
         Raises:
             RequestRejectedError: If the session is rejected.

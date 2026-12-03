@@ -1098,16 +1098,13 @@ class SecureClient:
         """
         return self._ctx.session.credentials
 
-    def refresh_credentials(self) -> BearerCredentials:
+    def _refresh_credentials(self) -> BearerCredentials:
         """Renew the session now and return the renewed credentials.
 
-        Experimental: may change in breaking ways, including patch releases.
-
-        The client renews its session before the access token expires, so most
-        applications never call this. A call made while a renewal is in progress
-        joins it instead of starting another. ``on_credentials_changed`` receives
-        the renewed pair. A failure that ends the session also fails every later
-        authenticated request.
+        The client renews its session before the access token expires. A call
+        made while a renewal is in progress joins it instead of starting
+        another. ``on_credentials_changed`` receives the renewed pair. A failure
+        that ends the session also fails every later authenticated request.
 
         Raises:
             RequestRejectedError: If the session is rejected.

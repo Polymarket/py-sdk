@@ -1,3 +1,4 @@
+# pyright: reportPrivateUsage=false
 """Session lifecycle against the live authentication service.
 
 Side effects: each metered test opens its own sessions and revokes them when it
@@ -99,7 +100,7 @@ def test_restored_session_reports_renewals_and_shares_explicit_ones(
         )
         try:
             first, second = await asyncio.gather(
-                restored.refresh_credentials(), restored.refresh_credentials()
+                restored._refresh_credentials(), restored._refresh_credentials()
             )
             assert first == second
             await restored.list_open_orders().first_page()
@@ -230,7 +231,7 @@ def test_session_without_a_wallet_skips_wallet_setup_until_upgraded(
         with pytest.raises(RuntimeError):
             _ = onboarding.credentials
         client.list_open_orders().first_page()
-        renewed = client.refresh_credentials()
+        renewed = client._refresh_credentials()
         assert identity.parse_access_token_claims(renewed.access_token).wallet == account.address
     finally:
         client.end_authentication()
@@ -331,7 +332,7 @@ def test_sync_restored_session_reports_renewals_and_reads(
             )
         restored.list_open_orders().first_page()
 
-        renewed = restored.refresh_credentials()
+        renewed = restored._refresh_credentials()
         assert renewed == restored.credentials
         # One renewal while restoring and one explicit.
         assert changes == [changes[0], renewed]
@@ -549,7 +550,7 @@ def test_sync_rebind_moves_the_session_between_wallets_of_the_signer(
         assert changes[-1] == client.credentials
         client.list_open_orders().first_page()
 
-        renewed = client.refresh_credentials()
+        renewed = client._refresh_credentials()
         renewed_wallet = identity.parse_access_token_claims(renewed.access_token).wallet
         assert renewed_wallet is not None
         assert renewed_wallet.lower() == deposit_wallet_address.lower()

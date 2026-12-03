@@ -192,7 +192,7 @@ def test_closing_the_original_client_after_an_upgrade_keeps_the_upgraded_session
 
         with client:
             assert client.get_closed_only_mode() is False
-            client.refresh_credentials()
+            client._refresh_credentials()
         with pytest.raises(RuntimeError, match="upgrade_credentials"):
             _ = onboarding.credentials
 
@@ -211,7 +211,7 @@ def test_closing_the_original_async_client_after_an_upgrade_keeps_the_upgraded_s
 
         async with client:
             assert await client.get_closed_only_mode() is False
-            await client.refresh_credentials()
+            await client._refresh_credentials()
         with pytest.raises(RuntimeError, match="upgrade_credentials"):
             _ = onboarding.credentials
 
