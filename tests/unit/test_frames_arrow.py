@@ -512,3 +512,37 @@ def test_sdk_price_history_point_round_trips() -> None:
     assert set(table.column_names) == {"timestamp", "price", "resolution_seconds"}
     assert pa.types.is_timestamp(table.schema.field("timestamp").type)
     assert pa.types.is_decimal(table.schema.field("price").type)
+
+
+def test_directional_activity_fields_survive_all_frame_exports() -> None:
+    event_id = "0x0400112233445566778899aabbccddeeff000400000000000000000000"
+    base = sample("activity")[0]
+    items = parse_activities(
+        [
+            {
+                **base,
+                "type": "DIRECTIONAL_MERGE",
+                "condition_id": event_id,
+                "size": "2.5",
+                "usdc_size": "2.5",
+            },
+            {
+                **base,
+                "type": "THRESHOLD_COMPOSE",
+                "condition_id": event_id + "800200",
+                "size": "1.25",
+                "usdc_size": 0,
+                "outcome_index": 1,
+            },
+        ]
+    )
+    arrow = to_arrow(items).to_pylist()
+    pandas = to_pandas(items).to_dict(orient="records")
+    polars = to_polars(items).to_dicts()
+    for records in (arrow, pandas, polars):
+        assert records[0]["event_id"] == event_id
+        assert records[0]["pairs"] == Decimal("2.5")
+        assert records[1]["event_id"] == event_id
+        assert records[1]["line"] == 2
+        assert records[1]["side"] == "below"
+        assert records[1]["shares"] == Decimal("1.25")

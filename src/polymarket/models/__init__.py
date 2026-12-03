@@ -76,6 +76,11 @@ from polymarket.models.collateral_return import (
     CollateralReturnPositionAmount,
     CollateralReturnPositionSummary,
     CollateralReturnRouterCall,
+    CollateralReturnScope,
+    DirectionalCollateralReturnOperation,
+    DirectionalCollateralReturnPlanResponse,
+    DirectionalCollateralReturnScope,
+    DirectionalSplitPlanResponse,
 )
 from polymarket.models.data import (
     Activity,
@@ -161,6 +166,15 @@ from polymarket.models.data import (
     UserVolume,
     WithdrawalActivity,
     YieldActivity,
+)
+from polymarket.models.directional import (
+    DecodedPositionId,
+    DirectionalBucketPositions,
+    DirectionalBucketSide,
+    DirectionalInstrumentKind,
+    DirectionalThresholdPositions,
+    ThresholdSide,
+    ThresholdSideInput,
 )
 from polymarket.models.gamma import (
     ComboKnownStatus,
@@ -320,6 +334,7 @@ from polymarket.models.types import (
     CommentId,
     ConditionId,
     CtfConditionId,
+    DirectionalEventId,
     EventId,
     MarketId,
     OrderId,
@@ -337,6 +352,14 @@ from polymarket.models.types import (
 )
 
 __all__ = [
+    "DecodedPositionId",
+    "DirectionalBucketPositions",
+    "DirectionalBucketSide",
+    "DirectionalInstrumentKind",
+    "DirectionalEventId",
+    "DirectionalThresholdPositions",
+    "ThresholdSide",
+    "ThresholdSideInput",
     "PerpsPositionSnapshotFill",
     "PerpsPositionSnapshotCandle",
     "PerpsPositionSnapshotMarker",
@@ -532,6 +555,11 @@ __all__ = [
     "CollateralReturnPositionAmount",
     "CollateralReturnPositionSummary",
     "CollateralReturnRouterCall",
+    "CollateralReturnScope",
+    "DirectionalCollateralReturnOperation",
+    "DirectionalCollateralReturnPlanResponse",
+    "DirectionalCollateralReturnScope",
+    "DirectionalSplitPlanResponse",
     "ComboActivityId",
     "ComboKnownStatus",
     "ComboStatus",

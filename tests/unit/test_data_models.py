@@ -256,3 +256,12 @@ def test_malformed_analytics_identity_and_timestamp_raise_sdk_errors() -> None:
         PriceHistoryPoint.parse_response(
             {"timestamp": 10**100, "price": 0.5, "resolution_seconds": 60}
         )
+
+
+@pytest.mark.parametrize("market_type", ["ATOMIC_DIRECTIONAL", "INCREMENTAL_DIRECTIONAL"])
+def test_directional_resolution_preserves_payouts_and_structure(market_type: str) -> None:
+    row = Resolution.parse_response(
+        {**sample("resolutions")[0], "market_type": market_type, "payouts": ["250000", "750000"]}
+    )
+    assert row.market_type is not None and row.market_type.value == market_type
+    assert row.payouts == (Decimal("0.25"), Decimal("0.75"))

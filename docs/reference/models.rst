@@ -74,6 +74,19 @@ RevokeSessionKeyRequest
    :members:
    :undoc-members:
 
+Directional plans
+-----------------
+
+.. autoclass:: polymarket.DirectionalCollateralReturnPlanResponse
+   :members:
+   :undoc-members:
+   :exclude-members: model_config
+
+.. autoclass:: polymarket.DirectionalSplitPlanResponse
+   :members:
+   :undoc-members:
+   :exclude-members: model_config
+
 Perps Builder Codes
 -------------------
 
