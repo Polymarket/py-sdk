@@ -125,7 +125,7 @@ class PriceChange(BaseModel):
     size: Decimal
     side: Literal["BUY", "SELL"]
     hash: str | None = None
-    """Legacy book hash. It can be empty; use ``sequence`` to detect missed updates."""
+    """Legacy book hash, ``None`` when not provided; use ``sequence`` to detect missed updates."""
     best_bid: Decimal | None = None
     best_ask: Decimal | None = None
     sequence: OrderBookSequence | None = None
@@ -141,6 +141,11 @@ class PriceChange(BaseModel):
     @classmethod
     def _lift_sequence(cls, data: object) -> object:
         return _lift_order_book_sequence(data)
+
+    @field_validator("hash", mode="before")
+    @classmethod
+    def _parse_hash(cls, value: object) -> object:
+        return None if value == "" else value
 
     @field_validator("price", "size", mode="before")
     @classmethod
@@ -170,7 +175,7 @@ class MarketBookPayload(BaseModel):
     bids: tuple[OrderBookLevel, ...]
     asks: tuple[OrderBookLevel, ...]
     hash: str | None = None
-    """Legacy book hash. It can be empty; use ``sequence`` to detect missed updates."""
+    """Legacy book hash, ``None`` when not provided; use ``sequence`` to detect missed updates."""
     timestamp: datetime | None = None
     min_order_size: Decimal | None = None
     tick_size: Decimal | None = None
@@ -189,6 +194,11 @@ class MarketBookPayload(BaseModel):
     @classmethod
     def _lift_sequence(cls, data: object) -> object:
         return _lift_order_book_sequence(data)
+
+    @field_validator("hash", mode="before")
+    @classmethod
+    def _parse_hash(cls, value: object) -> object:
+        return None if value == "" else value
 
     @field_validator("min_order_size", "tick_size", "last_trade_price", mode="before")
     @classmethod
