@@ -790,9 +790,10 @@ class SecureClient:
                 rejected renewal ends the session, so sign in again or restore other
                 credentials. A renewal that fails for now, for example on a network
                 error, is reported once until a renewal succeeds; the session keeps
-                retrying meanwhile. Background renewal runs on a timer thread, so
-                the call can run on that thread. Exceptions it raises are logged and
-                ignored.
+                retrying meanwhile. The error is a ``RequestRejectedError``,
+                ``TransportError``, ``RateLimitError`` or ``UnexpectedResponseError``.
+                Background renewal runs on a timer thread, so the call can run on that
+                thread. Exceptions it raises are logged and ignored.
             on_rate_limit_update: Listener invoked whenever a response reports
                 per-signer rate-limit state, as order and cancellation responses
                 do. Errors raised by the listener are ignored.
@@ -875,13 +876,11 @@ class SecureClient:
             else _identity_actions.make_platform_header_resolver_sync(platform_api_key),
         )
         issued: _identity_actions.IssuedTokens | None = None
-        session_identity: _identity_actions.SessionIdentity | None = None
         requested_wallet: str | None = None
         bind_wallet = False
         try:
             if isinstance(credentials, BearerCredentials):
                 claims = _identity_actions.parse_access_token_claims(credentials.access_token)
-                session_identity = _identity_actions.session_identity_from_claims(claims)
                 if claims.sub.lower() != signer.address.lower():
                     raise UserInputError("The saved credentials belong to a different signer.")
                 if claims.wallet is None and wallet_setup:
@@ -984,14 +983,10 @@ class SecureClient:
                 raise UnexpectedResponseError(
                     "The issued session does not match the requested signer and wallet."
                 )
-            if issued is not None:
-                session_identity = _identity_actions.issued_identity(issued)
             client = cls._construct_for_wallet(
                 signer=signer,
                 wallet=resolved_wallet,
-                wallet_type=_identity_actions.session_wallet_type(
-                    session_identity, resolved_wallet, account.wallet_type
-                ),
+                wallet_type=account.wallet_type,
                 signer_type=account.signer_type,
                 environment=environment,
                 config=config,
@@ -1188,9 +1183,7 @@ class SecureClient:
             upgraded = type(self)._construct_for_wallet(
                 signer=ctx.signer,
                 wallet=requested,
-                wallet_type=_identity_actions.session_wallet_type(
-                    ctx.session.identity, requested, account.wallet_type
-                ),
+                wallet_type=account.wallet_type,
                 signer_type=account.signer_type,
                 environment=ctx.environment,
                 config=ctx.environment_config,

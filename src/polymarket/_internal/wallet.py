@@ -33,9 +33,6 @@ _SIGNATURE_TYPE_BY_WALLET: dict[WalletType, int] = {
     "GNOSIS_SAFE": 2,
     "DEPOSIT_WALLET": 3,
 }
-_WALLET_BY_SIGNATURE_TYPE: dict[int, WalletType] = {
-    signature_type: wallet_type for wallet_type, signature_type in _SIGNATURE_TYPE_BY_WALLET.items()
-}
 
 _PROXY_BYTECODE_TEMPLATE = (
     "3d3d606380380380913d393d73"
@@ -70,11 +67,6 @@ _SESSION_SIGNER_MAGIC_BYTES = bytes.fromhex(
 
 def signature_type_for(wallet_type: WalletType) -> int:
     return _SIGNATURE_TYPE_BY_WALLET[wallet_type]
-
-
-def wallet_type_for_signature_type(signature_type: int) -> WalletType | None:
-    """Wallet type that ``signature_type`` signs for, or ``None`` for an unknown type."""
-    return _WALLET_BY_SIGNATURE_TYPE.get(signature_type)
 
 
 def derive_proxy_wallet_address(signer: str, config: WalletDerivationConfig) -> str:
@@ -289,7 +281,6 @@ __all__ = [
     "is_beacon_deposit_wallet_factory_sync",
     "signature_type_for",
     "try_classify_wallet_type",
-    "wallet_type_for_signature_type",
     "wrap_deposit_wallet_signature",
     "wrap_deposit_wallet_session_signer_signature",
 ]

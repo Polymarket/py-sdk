@@ -17,7 +17,6 @@ from eth_account.signers.local import LocalAccount
 from eth_utils.address import is_hex_address, to_checksum_address
 
 from polymarket._internal.hmac import build_hmac_signature
-from polymarket._internal.wallet import WalletType, wallet_type_for_signature_type
 from polymarket.auth import BearerCredentials, PlatformApiKey
 from polymarket.clients._transport import (
     AsyncTransport,
@@ -75,7 +74,6 @@ class SessionIdentity:
 
     signer: EvmAddress
     wallet: EvmAddress | None
-    wallet_type: WalletType | None
     clob_api_key: str | None
 
 
@@ -372,9 +370,6 @@ def session_identity_from_claims(claims: AccessTokenClaims) -> SessionIdentity:
     return SessionIdentity(
         signer=claims.sub,
         wallet=claims.wallet,
-        wallet_type=None
-        if claims.signature_type is None
-        else wallet_type_for_signature_type(claims.signature_type),
         clob_api_key=claims.clob_api_key,
     )
 
@@ -389,20 +384,6 @@ def issued_identity(response: IssuedTokens | AccessTokenGrant) -> SessionIdentit
 def same_session_owner(a: SessionIdentity, b: SessionIdentity) -> bool:
     """Whether two identities belong to the same session owner. The server checks the rest."""
     return a.signer.lower() == b.signer.lower()
-
-
-def session_wallet_type(
-    identity: SessionIdentity | None, wallet: str, classified: WalletType
-) -> WalletType:
-    """Wallet type that ``identity`` states for ``wallet``, or else the ``classified`` one."""
-    if (
-        identity is None
-        or identity.wallet is None
-        or identity.wallet_type is None
-        or identity.wallet.lower() != wallet.lower()
-    ):
-        return classified
-    return identity.wallet_type
 
 
 def trading_identity(identity: SessionIdentity) -> str:
@@ -652,23 +633,14 @@ def _parse_stated_identity(value: object, invalid: Exception) -> SessionIdentity
     signer = _parse_address(payload.get("signer"))
     wallet_field = payload.get("wallet")
     wallet = _parse_address(wallet_field)
-    signature_type = payload.get("signatureType")
     clob_api_key = payload.get("clobApiKey")
-    wallet_type = (
-        wallet_type_for_signature_type(cast(int, signature_type))
-        if _is_int(signature_type)
-        else None
-    )
     if (
         signer is None
         or (wallet_field is not None and wallet is None)
-        or (signature_type is not None and wallet_type is None)
         or (clob_api_key is not None and not isinstance(clob_api_key, str))
     ):
         raise invalid
-    return SessionIdentity(
-        signer=signer, wallet=wallet, wallet_type=wallet_type, clob_api_key=clob_api_key
-    )
+    return SessionIdentity(signer=signer, wallet=wallet, clob_api_key=clob_api_key)
 
 
 def _parse_address(value: object) -> EvmAddress | None:
@@ -764,7 +736,6 @@ __all__ = [
     "same_session_owner",
     "session_identity_from_claims",
     "sign_ownership_challenge",
-    "session_wallet_type",
     "signer_from_private_key",
     "trading_identity",
     "upgrade_session",

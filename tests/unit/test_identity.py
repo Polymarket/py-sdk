@@ -154,7 +154,6 @@ def test_a_session_without_a_stated_identity_is_described_by_its_claims() -> Non
     assert issued_identity(tokens) == SessionIdentity(
         signer=SIGNER.address,
         wallet=CLAIMED_WALLET,
-        wallet_type="GNOSIS_SAFE",
         clob_api_key="claimed-key",
     )
 
@@ -180,11 +179,10 @@ def test_a_stated_identity_describes_the_whole_session_without_the_token_type() 
     assert issued_identity(tokens) == SessionIdentity(
         signer=SIGNER.address,
         wallet=WALLET,
-        wallet_type="DEPOSIT_WALLET",
         clob_api_key=None,
     )
     assert issued_identity(grant) == SessionIdentity(
-        signer=SIGNER.address, wallet=None, wallet_type=None, clob_api_key=None
+        signer=SIGNER.address, wallet=None, clob_api_key=None
     )
 
 
@@ -194,8 +192,6 @@ def test_a_stated_identity_describes_the_whole_session_without_the_token_type() 
         {},
         {"signer": "not-an-address"},
         {"signer": SIGNER.address, "wallet": "not-an-address"},
-        {"signer": SIGNER.address, "signatureType": 4},
-        {"signer": SIGNER.address, "signatureType": "3"},
         {"signer": SIGNER.address, "clobApiKey": 1},
         "not-an-object",
     ],
