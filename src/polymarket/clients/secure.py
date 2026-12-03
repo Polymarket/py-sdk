@@ -105,6 +105,7 @@ from polymarket._internal.actions.relayer.positions import (
 from polymarket._internal.auth_session import (
     CredentialsChanged,
     DeferredCredentialsListener,
+    RefreshFailed,
     SyncAuthSession,
 )
 from polymarket._internal.context import SyncSecureClientContext
@@ -753,6 +754,7 @@ class SecureClient:
         platform_api_key: PlatformApiKey | None = None,
         nonce: int = 0,
         on_credentials_changed: CredentialsChanged | None = None,
+        on_refresh_failed: RefreshFailed | None = None,
         logger: logging.Logger | None = None,
         on_rate_limit_update: RateLimitUpdateListener | None = None,
         wallet_setup: bool = True,
@@ -784,6 +786,13 @@ class SecureClient:
             on_credentials_changed: Called with the new credentials after each
                 renewal. It can run on a background thread. Exceptions it raises are
                 logged and ignored, so handle storage failures inside it.
+            on_refresh_failed: Called with the error when a renewal fails. A
+                rejected renewal ends the session, so sign in again or restore other
+                credentials. A renewal that fails for now, for example on a network
+                error, is reported once until a renewal succeeds; the session keeps
+                retrying meanwhile. Background renewal runs on a timer thread, so
+                the call can run on that thread. Exceptions it raises are logged and
+                ignored.
             on_rate_limit_update: Listener invoked whenever a response reports
                 per-signer rate-limit state, as order and cancellation responses
                 do. Errors raised by the listener are ignored.
@@ -818,6 +827,7 @@ class SecureClient:
             platform_api_key=platform_api_key,
             nonce=nonce,
             on_credentials_changed=on_credentials_changed,
+            on_refresh_failed=on_refresh_failed,
             validate_credentials=True,
             logger=logger,
             on_rate_limit_update=on_rate_limit_update,
@@ -836,6 +846,7 @@ class SecureClient:
         platform_api_key: PlatformApiKey | None = None,
         nonce: int = 0,
         on_credentials_changed: CredentialsChanged | None = None,
+        on_refresh_failed: RefreshFailed | None = None,
         validate_credentials: bool = True,
         logger: logging.Logger | None = None,
         on_rate_limit_update: RateLimitUpdateListener | None = None,
@@ -864,11 +875,13 @@ class SecureClient:
             else _identity_actions.make_platform_header_resolver_sync(platform_api_key),
         )
         issued: _identity_actions.IssuedTokens | None = None
+        session_identity: _identity_actions.SessionIdentity | None = None
         requested_wallet: str | None = None
         bind_wallet = False
         try:
             if isinstance(credentials, BearerCredentials):
                 claims = _identity_actions.parse_access_token_claims(credentials.access_token)
+                session_identity = _identity_actions.session_identity_from_claims(claims)
                 if claims.sub.lower() != signer.address.lower():
                     raise UserInputError("The saved credentials belong to a different signer.")
                 if claims.wallet is None and wallet_setup:
@@ -971,10 +984,14 @@ class SecureClient:
                 raise UnexpectedResponseError(
                     "The issued session does not match the requested signer and wallet."
                 )
+            if issued is not None:
+                session_identity = _identity_actions.issued_identity(issued)
             client = cls._construct_for_wallet(
                 signer=signer,
                 wallet=resolved_wallet,
-                wallet_type=account.wallet_type,
+                wallet_type=_identity_actions.session_wallet_type(
+                    session_identity, resolved_wallet, account.wallet_type
+                ),
                 signer_type=account.signer_type,
                 environment=environment,
                 config=config,
@@ -982,8 +999,10 @@ class SecureClient:
                 session=SyncAuthSession(
                     credentials=session_credentials,
                     expires_in=None if issued is None else issued.expires_in,
+                    identity=None if issued is None else issued.identity,
                     refresh=partial(_identity_actions.refresh_session_sync, auth),
                     on_credentials_changed=notifier,
+                    on_refresh_failed=on_refresh_failed,
                     logger=logger,
                 ),
                 api_key=api_key,
@@ -1160,7 +1179,7 @@ class SecureClient:
                 wallet=requested,
                 config=ctx.environment_config.wallet_derivation,
             )
-            bound = ctx.session.claims.wallet
+            bound = ctx.session.identity.wallet
             if bound is None or bound.lower() != requested.lower():
                 binding_wallet = requested
                 ctx.session.bind_wallet(
@@ -1169,7 +1188,9 @@ class SecureClient:
             upgraded = type(self)._construct_for_wallet(
                 signer=ctx.signer,
                 wallet=requested,
-                wallet_type=account.wallet_type,
+                wallet_type=_identity_actions.session_wallet_type(
+                    ctx.session.identity, requested, account.wallet_type
+                ),
                 signer_type=account.signer_type,
                 environment=ctx.environment,
                 config=ctx.environment_config,
@@ -1190,9 +1211,8 @@ class SecureClient:
         except BaseException:
             # A bind that the session adopted leaves this client on another wallet.
             if binding_wallet is not None and not self._handed_over:
-                credentials = self._ctx_inner.session.credentials
-                claims = _identity_actions.parse_access_token_claims(credentials.access_token)
-                if claims.wallet is not None and claims.wallet.lower() == binding_wallet.lower():
+                bound = self._ctx_inner.session.identity.wallet
+                if bound is not None and bound.lower() == binding_wallet.lower():
                     self._handover_failed = True
                     with contextlib.suppress(BaseException):
                         self.close()
@@ -2661,7 +2681,8 @@ class SecureClient:
     def post_order(self, signed_order: SignedOrder) -> OrderResponse:
         """Post a signed order for the authenticated account."""
         path, payload = _post_actions.build_post_order_request(
-            signed_order, owner_api_key=_identity_actions.trading_identity(self._ctx.session.claims)
+            signed_order,
+            owner_api_key=_identity_actions.trading_identity(self._ctx.session.identity),
         )
         return _post_actions.parse_order_response(
             self._ctx.predictions.post_json(path, json=payload)
@@ -2671,7 +2692,7 @@ class SecureClient:
         """Post multiple signed orders for the authenticated account."""
         path, payload = _post_actions.build_post_orders_request(
             signed_orders,
-            owner_api_key=_identity_actions.trading_identity(self._ctx.session.claims),
+            owner_api_key=_identity_actions.trading_identity(self._ctx.session.identity),
         )
         return _post_actions.parse_order_responses(
             self._ctx.predictions.post_json(path, json=payload)

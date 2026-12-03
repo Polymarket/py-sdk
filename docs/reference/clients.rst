@@ -41,7 +41,9 @@ saved ``ApiKeyCreds`` are exchanged for a new session.
 Save ``client.credentials`` after creation, and every pair passed to
 ``on_credentials_changed``, to restore the session later. Both tokens are
 secrets. The client renews its session before the access token expires, also
-while it is idle.
+while it is idle. Pass ``on_refresh_failed`` to hear when a renewal fails: a
+rejected renewal ends the session, and a renewal that fails for now is reported
+once while the client keeps retrying.
 
 Saved credentials stop working after ``end_authentication()`` or when the
 session expires without renewal. Creating a client from them then raises

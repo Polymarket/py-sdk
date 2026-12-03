@@ -5,6 +5,9 @@ for a secure client. Renewal starts shortly before the access token expires and
 is scheduled from the lifetime the server returns, not from the local clock.
 Concurrent consumers share one renewal. Transient failures keep the session and
 retry with backoff; only a definite rejection or an invalid renewal ends it.
+
+Each response describes the session identity from one source: the identity it
+states, or otherwise the claims of the access token it issued.
 """
 
 from __future__ import annotations
@@ -13,23 +16,27 @@ import asyncio
 import contextlib
 import inspect
 import logging
+import math
 import threading
 import time
 import weakref
 from collections.abc import Awaitable, Callable
 from concurrent.futures import Future
+from dataclasses import dataclass
 from typing import Protocol
 
 from polymarket._internal.actions.identity import (
-    AccessTokenClaims,
     AccessTokenGrant,
     IssuedTokens,
+    SessionIdentity,
+    issued_identity,
     parse_access_token_claims,
-    parse_issued_claims,
-    same_session_identity,
+    same_session_owner,
+    session_identity_from_claims,
 )
 from polymarket.auth import BearerCredentials
 from polymarket.errors import (
+    PolymarketError,
     RateLimitError,
     RequestRejectedError,
     TransportError,
@@ -41,6 +48,8 @@ _LOGGER = logging.getLogger("polymarket.session")
 
 CredentialsChanged = Callable[[BearerCredentials], None]
 AsyncCredentialsChanged = Callable[[BearerCredentials], Awaitable[None] | None]
+RefreshFailed = Callable[[PolymarketError], None]
+AsyncRefreshFailed = Callable[[PolymarketError], Awaitable[None] | None]
 Clock = Callable[[], float]
 
 # Renewal starts this long before the access token expires.
@@ -50,6 +59,9 @@ MAX_RETRY_DELAY_SECONDS = 30.0
 _RENEWAL_ATTEMPTS = 3
 # A longer server-requested delay is left to the session retry timer.
 _MAX_INLINE_RETRY_AFTER_SECONDS = 5.0
+# Recent access tokens stay known, so a connection can still look up the token
+# it holds after the session renewed it.
+_KNOWN_ACCESS_TOKENS = 4
 
 _CLOSED_MESSAGE = "The authenticated session is closed."
 _STOPPED_MESSAGE = "Session renewal stopped."
@@ -84,31 +96,53 @@ def _inline_retry_allowed(attempt: int, error: BaseException) -> bool:
     return retry_after is None or retry_after <= _MAX_INLINE_RETRY_AFTER_SECONDS
 
 
+@dataclass(frozen=True, slots=True)
+class _AccessGrant:
+    """The identity and local expiry of one access token the session adopted."""
+
+    identity: SessionIdentity
+    expires_at: float
+
+
 class _SessionState:
     """Token state and the policy checks shared by the sync and async sessions."""
 
     def __init__(
-        self, *, credentials: BearerCredentials, expires_in: int | None, clock: Clock
+        self,
+        *,
+        credentials: BearerCredentials,
+        expires_in: int | None,
+        identity: SessionIdentity | None,
+        clock: Clock,
     ) -> None:
         self.clock = clock
         self.credentials = credentials
-        self.claims = parse_access_token_claims(credentials.access_token)
-        # Token ``exp`` minus the local expiry derived from ``expires_in``, in
-        # seconds. It absorbs the difference between the local and server clocks.
-        self.clock_offset = 0.0
-        if expires_in is not None:
-            self.clock_offset = self._clock_offset(self.claims, expires_in)
+        self._grants: dict[str, _AccessGrant] = {}
+        if identity is not None and expires_in is not None:
+            expires_at = clock() + expires_in
+        else:
+            # Without the response that issued them, the access token's claims
+            # describe the session. Without a known lifetime, it expires at ``exp``.
+            claims = parse_access_token_claims(credentials.access_token)
+            if identity is None:
+                identity = session_identity_from_claims(claims)
+            expires_at = claims.exp if expires_in is None else clock() + expires_in
+        self.identity = identity
+        self._remember(credentials.access_token, _AccessGrant(identity, expires_at))
         self.retries = 0
         self.failure: BaseException | None = None
         self.closed = False
+        # Set when a transient renewal failure was reported, until a renewal succeeds.
+        self.outage_reported = False
 
     def expires_at(self, access_token: str) -> float:
-        claims = (
-            self.claims
-            if access_token == self.credentials.access_token
-            else parse_access_token_claims(access_token)
-        )
-        return claims.exp - self.clock_offset
+        grant = self._grants.get(access_token)
+        # A token the session no longer knows expired long ago.
+        return -math.inf if grant is None else grant.expires_at
+
+    def identity_of(self, access_token: str) -> SessionIdentity | None:
+        grant = self._grants.get(access_token)
+        return None if grant is None else grant.identity
 
     def remaining(self) -> float:
         return self.expires_at(self.credentials.access_token) - self.clock()
@@ -123,25 +157,32 @@ class _SessionState:
             # Re-raising the stored error would keep every caller's frames on it.
             raise self.failure.with_traceback(None)
 
+    def report_outage(self) -> bool:
+        """Whether a transient renewal failure is the first since the last renewal."""
+        if self.outage_reported:
+            return False
+        self.outage_reported = True
+        return True
+
     def adopt_renewal(self, tokens: IssuedTokens) -> None:
-        claims = parse_issued_claims(tokens.access_token)
-        if tokens.expires_in <= RENEWAL_LEAD_SECONDS or not same_session_identity(
-            self.claims, claims
+        identity = issued_identity(tokens)
+        if tokens.expires_in <= RENEWAL_LEAD_SECONDS or not same_session_owner(
+            self.identity, identity
         ):
             raise UnexpectedResponseError(
                 "Session renewal returned a different identity or an unusable expiry."
             )
-        self._adopt(tokens.credentials, claims, tokens.expires_in)
+        self._adopt(tokens.credentials, identity, tokens.expires_in)
+        self.outage_reported = False
 
     def adopt_wallet_binding(self, grant: AccessTokenGrant, wallet: EvmAddress) -> None:
         # The bound token keeps the expiry of the token that the bind presented,
         # so it can expire within the renewal lead. The session renews it at once.
-        claims = parse_issued_claims(grant.access_token)
+        identity = issued_identity(grant)
         if (
-            claims.sub.lower() != self.claims.sub.lower()
-            or claims.client_id != self.claims.client_id
-            or claims.wallet is None
-            or claims.wallet.lower() != wallet.lower()
+            not same_session_owner(self.identity, identity)
+            or identity.wallet is None
+            or identity.wallet.lower() != wallet.lower()
         ):
             raise UnexpectedResponseError(
                 "The wallet binding returned a different session identity."
@@ -151,24 +192,27 @@ class _SessionState:
                 access_token=grant.access_token,
                 refresh_token=self.credentials.refresh_token,
             ),
-            claims,
+            identity,
             grant.expires_in,
         )
 
     def _adopt(
-        self, credentials: BearerCredentials, claims: AccessTokenClaims, expires_in: int
+        self, credentials: BearerCredentials, identity: SessionIdentity, expires_in: int
     ) -> None:
         self.credentials = credentials
-        self.claims = claims
-        self.clock_offset = self._clock_offset(claims, expires_in)
+        self.identity = identity
+        self._remember(credentials.access_token, _AccessGrant(identity, self.clock() + expires_in))
         self.retries = 0
 
-    def _clock_offset(self, claims: AccessTokenClaims, expires_in: int) -> float:
-        return claims.exp - (self.clock() + expires_in)
+    def _remember(self, access_token: str, grant: _AccessGrant) -> None:
+        self._grants.pop(access_token, None)
+        self._grants[access_token] = grant
+        while len(self._grants) > _KNOWN_ACCESS_TOKENS:
+            del self._grants[next(iter(self._grants))]
 
 
-def _renewal_for_revocation(identity: AccessTokenClaims, tokens: IssuedTokens) -> BearerCredentials:
-    if not same_session_identity(identity, parse_issued_claims(tokens.access_token)):
+def _renewal_for_revocation(identity: SessionIdentity, tokens: IssuedTokens) -> BearerCredentials:
+    if not same_session_owner(identity, issued_identity(tokens)):
         raise UnexpectedResponseError("Logout renewal returned a different session identity.")
     return tokens.credentials
 
@@ -229,14 +273,19 @@ class SyncAuthSession:
         credentials: BearerCredentials,
         expires_in: int | None,
         refresh: Callable[[BearerCredentials], IssuedTokens],
+        identity: SessionIdentity | None = None,
         on_credentials_changed: CredentialsChanged | None = None,
+        on_refresh_failed: RefreshFailed | None = None,
         logger: logging.Logger | None = None,
         clock: Clock = time.time,
         timer_factory: TimerFactory = _TimerHandle,
     ) -> None:
-        self._state = _SessionState(credentials=credentials, expires_in=expires_in, clock=clock)
+        self._state = _SessionState(
+            credentials=credentials, expires_in=expires_in, identity=identity, clock=clock
+        )
         self._refresh = refresh
         self._on_credentials_changed = on_credentials_changed
+        self._on_refresh_failed = on_refresh_failed
         self._logger = logger or _LOGGER
         self._timer_factory = timer_factory
         self._lock = threading.Lock()
@@ -249,8 +298,8 @@ class SyncAuthSession:
         return self._state.credentials
 
     @property
-    def claims(self) -> AccessTokenClaims:
-        return self._state.claims
+    def identity(self) -> SessionIdentity:
+        return self._state.identity
 
     def assert_active(self) -> None:
         with self._lock:
@@ -364,7 +413,7 @@ class SyncAuthSession:
                 pending = self._refreshing
                 if pending is None:
                     credentials = self._state.credentials
-                    identity = self._state.claims
+                    identity = self._state.identity
                     expired = self._state.remaining() <= 0
                     self._close_locked()
                     break
@@ -396,11 +445,14 @@ class SyncAuthSession:
         try:
             credentials = self._renew()
         except BaseException as error:
+            report = False
             with self._lock:
                 if not self._state.closed and isinstance(error, Exception):
                     if is_transient_renewal_failure(error):
                         self._retry_later_locked(error)
+                        report = self._state.report_outage()
                     else:
+                        report = self._state.failure is None
                         self._state.failure = error
                         self._cancel_timer_locked()
                 if self._refreshing is future:
@@ -408,6 +460,8 @@ class SyncAuthSession:
             future.set_exception(error)
             if not isinstance(error, Exception):
                 raise
+            if report:
+                self._report_refresh_failure(error)
             return
         with self._lock:
             if self._refreshing is future:
@@ -447,6 +501,14 @@ class SyncAuthSession:
         except Exception:
             self._logger.warning("polymarket credentials listener failed", exc_info=True)
 
+    def _report_refresh_failure(self, error: Exception) -> None:
+        if self._on_refresh_failed is None or not isinstance(error, PolymarketError):
+            return
+        try:
+            self._on_refresh_failed(error)
+        except Exception:
+            self._logger.warning("polymarket refresh failure listener failed", exc_info=True)
+
     def _on_timer(self) -> None:
         # Failures are recorded on the session and surface on the next request.
         with contextlib.suppress(Exception):
@@ -484,13 +546,18 @@ class AsyncAuthSession:
         credentials: BearerCredentials,
         expires_in: int | None,
         refresh: Callable[[BearerCredentials], Awaitable[IssuedTokens]],
+        identity: SessionIdentity | None = None,
         on_credentials_changed: CredentialsChanged | None = None,
+        on_refresh_failed: AsyncRefreshFailed | None = None,
         logger: logging.Logger | None = None,
         clock: Clock = time.time,
     ) -> None:
-        self._state = _SessionState(credentials=credentials, expires_in=expires_in, clock=clock)
+        self._state = _SessionState(
+            credentials=credentials, expires_in=expires_in, identity=identity, clock=clock
+        )
         self._refresh = refresh
         self._on_credentials_changed = on_credentials_changed
+        self._on_refresh_failed = on_refresh_failed
         self._logger = logger or _LOGGER
         self._stopped = asyncio.Event()
         self._refreshing: asyncio.Future[BearerCredentials] | None = None
@@ -504,12 +571,16 @@ class AsyncAuthSession:
         return self._state.credentials
 
     @property
-    def claims(self) -> AccessTokenClaims:
-        return self._state.claims
+    def identity(self) -> SessionIdentity:
+        return self._state.identity
 
     @property
     def failure(self) -> BaseException | None:
         return self._state.failure
+
+    def identity_of(self, access_token: str) -> SessionIdentity | None:
+        """Identity of ``access_token`` if the session still knows the token."""
+        return self._state.identity_of(access_token)
 
     def expires_at(self, access_token: str) -> float:
         """Local time, in seconds, at which ``access_token`` expires."""
@@ -610,7 +681,7 @@ class AsyncAuthSession:
             with contextlib.suppress(Exception):
                 await asyncio.shield(pending)
         credentials = self._state.credentials
-        identity = self._state.claims
+        identity = self._state.identity
         expired = self._state.remaining() <= 0
         # Stop ordinary renewal before acquiring any token needed solely for revocation.
         # A cached renewal failure does not prevent revocation with a valid access token.
@@ -642,8 +713,13 @@ class AsyncAuthSession:
             if not self._state.closed:
                 if is_transient_renewal_failure(error):
                     self._retry_later(error)
+                    if self._state.report_outage():
+                        self._report_refresh_failure(error)
                 else:
+                    report = self._state.failure is None
                     self._end(error)
+                    if report:
+                        self._report_refresh_failure(error)
             raise
         finally:
             if self._refreshing is task:
@@ -688,6 +764,25 @@ class AsyncAuthSession:
             self._on_credentials_changed(credentials)
         except Exception:
             self._logger.warning("polymarket credentials listener failed", exc_info=True)
+
+    def _report_refresh_failure(self, error: Exception) -> None:
+        if self._on_refresh_failed is None or not isinstance(error, PolymarketError):
+            return
+        try:
+            result = self._on_refresh_failed(error)
+        except Exception:
+            self._logger.warning("polymarket refresh failure listener failed", exc_info=True)
+            return
+        if inspect.isawaitable(result):
+            task = asyncio.ensure_future(self._await_refresh_failure_listener(result))
+            self._background.add(task)
+            task.add_done_callback(self._background.discard)
+
+    async def _await_refresh_failure_listener(self, result: Awaitable[None]) -> None:
+        try:
+            await result
+        except Exception:
+            self._logger.warning("polymarket refresh failure listener failed", exc_info=True)
 
     def _end(self, error: BaseException) -> None:
         self._state.failure = error
@@ -810,9 +905,11 @@ __all__ = [
     "RENEWAL_LEAD_SECONDS",
     "AsyncAuthSession",
     "AsyncCredentialsChanged",
+    "AsyncRefreshFailed",
     "BackgroundCredentialsListener",
     "CredentialsChanged",
     "DeferredCredentialsListener",
+    "RefreshFailed",
     "SyncAuthSession",
     "is_transient_renewal_failure",
 ]

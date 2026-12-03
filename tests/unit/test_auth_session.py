@@ -10,11 +10,18 @@ from _bearer import fake_access_token
 from polymarket import BearerCredentials
 from polymarket._internal.actions.identity import AccessTokenGrant, IssuedTokens
 from polymarket._internal.auth_session import AsyncAuthSession, SyncAuthSession
-from polymarket.errors import RequestRejectedError, TransportError, UnexpectedResponseError
+from polymarket.errors import (
+    PolymarketError,
+    RateLimitError,
+    RequestRejectedError,
+    TransportError,
+    UnexpectedResponseError,
+)
 from polymarket.types import EvmAddress
 
 SIGNER = "0x19E7E376E7C213B7E7e7e46cc70A5dD086DAff2A"
 WALLET = "0x00000000000000000000000000000000000000aa"
+OTHER_SIGNER = "0x00000000000000000000000000000000000000cc"
 
 
 class FakeClock:
@@ -43,11 +50,13 @@ class RecordedTimers:
 
 def _token(clock: FakeClock, lifetime: int, **claims: object) -> str:
     return fake_access_token(
-        sub=SIGNER,
-        wallet=WALLET,
-        clob_api_key="trading-key",
-        exp=int(clock.now) + lifetime,
-        **claims,
+        **{
+            "sub": SIGNER,
+            "wallet": WALLET,
+            "clob_api_key": "trading-key",
+            "exp": int(clock.now) + lifetime,
+            **claims,
+        }
     )
 
 
@@ -189,12 +198,103 @@ def test_rejected_refresh_token_ends_the_session() -> None:
     assert changes == []
 
 
+def test_a_failed_renewal_is_reported_once_per_outage() -> None:
+    clock = FakeClock()
+    timers = RecordedTimers()
+    reports: list[PolymarketError] = []
+    outcomes: list[Exception | None] = []
+
+    def refresh(_: BearerCredentials) -> IssuedTokens:
+        error = outcomes.pop(0)
+        if error is not None:
+            raise error
+        return _issued(clock)
+
+    def listener(error: PolymarketError) -> None:
+        reports.append(error)
+        raise OSError("alerting is down")
+
+    session = SyncAuthSession(
+        credentials=_credentials(clock),
+        expires_in=900,
+        refresh=refresh,
+        on_refresh_failed=listener,
+        clock=clock,
+        timer_factory=timers,
+    )
+    # A delay longer than the inline backoff leaves each retry to the timer.
+    unavailable = RequestRejectedError("unavailable", status=503, retry_after=10)
+
+    outcomes.extend([unavailable, unavailable, None])
+    with pytest.raises(RequestRejectedError):
+        session.refresh()
+    timers.callbacks[-1]()
+    timers.callbacks[-1]()
+    assert reports == [unavailable]
+
+    # A renewal ends the outage, so the next one is reported again.
+    outcomes.append(unavailable)
+    timers.callbacks[-1]()
+    assert reports == [unavailable, unavailable]
+
+
+def test_a_renewal_that_recovers_on_retry_is_not_reported() -> None:
+    clock = FakeClock()
+    reports: list[PolymarketError] = []
+    outcomes: list[Exception | None] = [RateLimitError("rate limited", retry_after=0), None]
+
+    def refresh(_: BearerCredentials) -> IssuedTokens:
+        error = outcomes.pop(0)
+        if error is not None:
+            raise error
+        return _issued(clock)
+
+    session = SyncAuthSession(
+        credentials=_credentials(clock),
+        expires_in=900,
+        refresh=refresh,
+        on_refresh_failed=reports.append,
+        clock=clock,
+        timer_factory=RecordedTimers(),
+    )
+
+    session.refresh()
+
+    assert outcomes == []
+    assert reports == []
+
+
+def test_a_rejected_renewal_is_reported_once_and_ends_the_session() -> None:
+    clock = FakeClock()
+    rejection = RequestRejectedError("rejected", status=401, code="invalid_refresh_token")
+    reports: list[PolymarketError] = []
+
+    def refresh(_: BearerCredentials) -> IssuedTokens:
+        raise rejection
+
+    session = SyncAuthSession(
+        credentials=_credentials(clock),
+        expires_in=900,
+        refresh=refresh,
+        on_refresh_failed=reports.append,
+        clock=clock,
+        timer_factory=RecordedTimers(),
+    )
+
+    with pytest.raises(RequestRejectedError):
+        session.refresh()
+    with pytest.raises(RequestRejectedError):
+        session.refresh()
+
+    assert reports == [rejection]
+
+
 def test_renewal_for_another_identity_ends_the_session() -> None:
     clock = FakeClock()
     session = SyncAuthSession(
         credentials=_credentials(clock),
         expires_in=900,
-        refresh=lambda _: _issued(clock, client_id="other-application"),
+        refresh=lambda _: _issued(clock, sub=OTHER_SIGNER),
         clock=clock,
         timer_factory=RecordedTimers(),
     )
@@ -294,14 +394,25 @@ def test_async_concurrent_callers_share_one_renewal_and_failures_reach_listeners
                 raise RequestRejectedError("rejected", status=401, code="invalid_refresh_token")
             return _issued(clock)
 
+        reported: list[PolymarketError] = []
+
+        async def report(error: PolymarketError) -> None:
+            reported.append(error)
+
         session = AsyncAuthSession(
-            credentials=_credentials(clock), expires_in=900, refresh=refresh, clock=clock
+            credentials=_credentials(clock),
+            expires_in=900,
+            refresh=refresh,
+            on_refresh_failed=report,
+            clock=clock,
         )
         session.on_failure(failures.append)
         results = await asyncio.gather(*(session.refresh() for _ in range(5)))
         assert len(set(results)) == 1
         with pytest.raises(RequestRejectedError):
             await session.refresh()
+        await asyncio.sleep(0)
+        assert reported == failures
         session.close()
         return calls, failures
 
@@ -380,7 +491,7 @@ def test_binding_a_wallet_waits_for_a_renewal_in_progress() -> None:
     binding.join(5)
 
     assert calls == ["refresh", "upgrade"]
-    assert (session.claims.wallet or "").lower() == WALLET
+    assert (session.identity.wallet or "").lower() == WALLET
     assert session.ready() == session.credentials
 
 
@@ -509,7 +620,7 @@ def test_async_binding_and_logout_wait_for_a_renewal_in_progress() -> None:
         await binding
 
         assert calls == ["refresh", "upgrade"]
-        assert (session.claims.wallet or "").lower() == WALLET
+        assert (session.identity.wallet or "").lower() == WALLET
         assert session.failure is None
 
         release.clear()

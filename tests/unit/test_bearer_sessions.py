@@ -18,6 +18,7 @@ from polymarket import (
     PublicClient,
     SecureClient,
 )
+from polymarket._internal.actions.identity import trading_identity
 from polymarket._internal.environment import PRODUCTION_CONFIG
 from polymarket.errors import RequestRejectedError, UnexpectedResponseError, UserInputError
 
@@ -103,6 +104,39 @@ def test_login_rejects_a_session_issued_for_another_wallet() -> None:
 
         with PublicClient() as client, pytest.raises(UnexpectedResponseError):
             client.login(private_key=PRIVATE_KEY, wallet=SIGNER)
+
+
+def test_a_session_that_states_its_identity_does_not_read_its_tokens() -> None:
+    def issued(access_token: str, clob_api_key: str) -> dict[str, Any]:
+        # Neither token can be decoded, and the response omits the token type.
+        return {
+            "accessToken": access_token,
+            "refreshToken": "opaque-refresh",
+            "expiresIn": 900,
+            "identity": {
+                "signer": SIGNER.lower(),
+                "wallet": SIGNER.lower(),
+                "signatureType": 0,
+                "clobApiKey": clob_api_key,
+            },
+        }
+
+    with respx.mock(assert_all_called=True) as router:
+        _route(router, "POST", f"{AUTH}/v1/auth/challenge", _ok(_challenge()))
+        _route(router, "POST", f"{AUTH}/v1/auth/login", _ok(issued("opaque-1", "issued-key")))
+        _route(router, "POST", f"{AUTH}/v1/auth/refresh", _ok(issued("opaque-2", "renewed-key")))
+
+        with SecureClient.create(
+            private_key=PRIVATE_KEY, wallet=SIGNER, wallet_setup=False
+        ) as client:
+            assert client.wallet == SIGNER
+            assert client.wallet_type == "EOA"
+            assert trading_identity(client._ctx.session.identity) == "issued-key"
+
+            client._refresh_credentials()
+
+            assert client.credentials.access_token == "opaque-2"
+            assert trading_identity(client._ctx.session.identity) == "renewed-key"
 
 
 def test_saved_session_for_another_wallet_is_rejected_before_any_request() -> None:

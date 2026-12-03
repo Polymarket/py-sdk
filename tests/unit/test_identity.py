@@ -7,16 +7,23 @@ from eth_account import Account
 
 from polymarket import ApiKeyCreds
 from polymarket._internal.actions.identity import (
+    SessionIdentity,
     build_migrate_request,
+    issued_identity,
     parse_access_token_claims,
+    parse_access_token_grant,
     parse_issued_claims,
+    parse_issued_tokens,
     parse_ownership_challenge,
     sign_ownership_challenge,
 )
 from polymarket.errors import UnexpectedResponseError, UserInputError
+from polymarket.types import EvmAddress
 
 SIGNER = Account.from_key("0x" + "22" * 32)
 CHAIN_ID = 137
+WALLET = EvmAddress("0x00000000000000000000000000000000000000AA")
+CLAIMED_WALLET = EvmAddress("0x00000000000000000000000000000000000000bb")
 
 
 def _challenge(**overrides: Any) -> dict[str, Any]:
@@ -119,3 +126,87 @@ def test_unreadable_token_is_a_caller_error_when_supplied_and_a_server_error_whe
         parse_access_token_claims(token)
     with pytest.raises(UnexpectedResponseError):
         parse_issued_claims(token)
+
+
+def _claimed_token() -> str:
+    return fake_access_token(
+        sub=SIGNER.address,
+        wallet=CLAIMED_WALLET,
+        signature_type=2,
+        clob_api_key="claimed-key",
+        exp=1_900_000_000,
+    )
+
+
+def test_a_session_without_a_stated_identity_is_described_by_its_claims() -> None:
+    # The response format before sessions stated their identity.
+    tokens = parse_issued_tokens(
+        {
+            "accessToken": _claimed_token(),
+            "refreshToken": "refresh",
+            "tokenType": "Bearer",
+            "expiresIn": 900,
+            "refreshExpiresIn": 604800,
+        }
+    )
+
+    assert tokens.identity is None
+    assert issued_identity(tokens) == SessionIdentity(
+        signer=SIGNER.address,
+        wallet=CLAIMED_WALLET,
+        wallet_type="GNOSIS_SAFE",
+        clob_api_key="claimed-key",
+    )
+
+
+def test_a_stated_identity_describes_the_whole_session_without_the_token_type() -> None:
+    tokens = parse_issued_tokens(
+        {
+            "accessToken": _claimed_token(),
+            "refreshToken": "refresh",
+            "expiresIn": 900,
+            "identity": {
+                "signer": SIGNER.address.lower(),
+                "wallet": WALLET.lower(),
+                "signatureType": 3,
+            },
+        }
+    )
+    grant = parse_access_token_grant(
+        {"accessToken": "opaque", "expiresIn": 900, "identity": {"signer": SIGNER.address}}
+    )
+
+    # Fields the identity omits are not filled in from the claims.
+    assert issued_identity(tokens) == SessionIdentity(
+        signer=SIGNER.address,
+        wallet=WALLET,
+        wallet_type="DEPOSIT_WALLET",
+        clob_api_key=None,
+    )
+    assert issued_identity(grant) == SessionIdentity(
+        signer=SIGNER.address, wallet=None, wallet_type=None, clob_api_key=None
+    )
+
+
+@pytest.mark.parametrize(
+    "identity",
+    [
+        {},
+        {"signer": "not-an-address"},
+        {"signer": SIGNER.address, "wallet": "not-an-address"},
+        {"signer": SIGNER.address, "signatureType": 4},
+        {"signer": SIGNER.address, "signatureType": "3"},
+        {"signer": SIGNER.address, "clobApiKey": 1},
+        "not-an-object",
+    ],
+)
+def test_a_malformed_stated_identity_is_rejected(identity: object) -> None:
+    with pytest.raises(UnexpectedResponseError):
+        parse_issued_tokens(
+            {
+                "accessToken": "opaque",
+                "refreshToken": "refresh",
+                "expiresIn": 900,
+                "identity": identity,
+            }
+        )

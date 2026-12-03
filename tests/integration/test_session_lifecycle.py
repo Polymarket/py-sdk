@@ -27,6 +27,7 @@ from polymarket import (
     BearerCredentials,
     BuilderApiKey,
     Environment,
+    PolymarketError,
     PublicClient,
     RequestRejectedError,
     SecureClient,
@@ -298,6 +299,39 @@ def test_ended_session_no_longer_restores_a_client(
         assert error.__cause__ is None
 
     asyncio.run(run())
+
+
+@pytest.mark.integration
+@pytest.mark.metered
+def test_renewing_a_session_ended_by_another_client_reports_the_rejection_once(
+    deposit_wallet_private_key: str,
+    deposit_wallet_address: str,
+    integration_environment: Environment,
+) -> None:
+    failures: list[PolymarketError] = []
+    client = SecureClient.create(
+        private_key=deposit_wallet_private_key,
+        wallet=deposit_wallet_address,
+        environment=integration_environment,
+        on_refresh_failed=failures.append,
+    )
+    try:
+        # Both clients share one session, so ending it here ends it for both.
+        SecureClient.create(
+            private_key=deposit_wallet_private_key,
+            wallet=deposit_wallet_address,
+            credentials=client.credentials,
+            environment=integration_environment,
+        ).end_authentication()
+
+        for _ in range(2):
+            with pytest.raises(RequestRejectedError):
+                client._refresh_credentials()
+    finally:
+        client.close()
+
+    assert len(failures) == 1
+    assert isinstance(failures[0], RequestRejectedError)
 
 
 @pytest.mark.integration
