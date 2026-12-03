@@ -5,6 +5,7 @@ the browser sign-in and bind tests open one for a freshly generated account; all
 are revoked. The order test places one post-only order and cancels it. The
 challenge test only requests a sign-in challenge. The migration tests exchange
 the signer's API credentials, which are never revoked, for sessions that are.
+The public-client test only reads.
 """
 
 import asyncio
@@ -19,6 +20,7 @@ from eth_account import Account
 
 from polymarket import (
     AcceptedOrder,
+    AsyncPublicClient,
     AsyncSecureClient,
     Environment,
     Market,
@@ -86,6 +88,33 @@ def _assert_account_requests_carry_only_the_session(sent_requests: list[_Sent], 
     assert requests
     assert all(
         sent.platform_key is None and sent.builder_key is None and sent.bearer for sent in requests
+    )
+
+
+@pytest.mark.integration
+def test_public_clients_send_the_platform_key_on_every_request(
+    platform_api_key: PlatformApiKey,
+    integration_environment: Environment,
+    sent_requests: list[_Sent],
+) -> None:
+    async def read_async() -> None:
+        async with AsyncPublicClient(
+            environment=integration_environment, platform_api_key=platform_api_key
+        ) as client:
+            await client.list_tags(page_size=1).first_page()
+            await client.list_markets(page_size=1).first_page()
+
+    with PublicClient(
+        environment=integration_environment, platform_api_key=platform_api_key
+    ) as client:
+        client.list_tags(page_size=1).first_page()
+        client.list_markets(page_size=1).first_page()
+    asyncio.run(read_async())
+
+    assert len(sent_requests) >= 4
+    # A public client has no session, so the key attributes each request.
+    assert all(
+        sent.platform_key == platform_api_key.key and not sent.bearer for sent in sent_requests
     )
 
 
