@@ -22,12 +22,15 @@ async def run_session_key_operation_when_ready(
 ) -> _Result:
     # Revocation returns after registry removal, before the wallet is released,
     # and earlier live tests can leave the wallet's submissions rate limited.
+    # A daily quota refusal fails at once (see _is_daily_quota_refusal).
     # Rebuild the operation on each retry so it signs with the current nonce.
     rate_limit_deadline: float | None = None
     for attempt in range(_WALLET_ACTION_MAX_ATTEMPTS):
         try:
             return await operation()
         except RateLimitError as error:
+            if _is_daily_quota_refusal(error):
+                raise
             now = time.monotonic()
             if rate_limit_deadline is None:
                 rate_limit_deadline = now + _RATE_LIMIT_BUDGET_S
@@ -45,6 +48,14 @@ async def run_session_key_operation_when_ready(
     raise AssertionError("unreachable")
 
 
+def _is_daily_quota_refusal(error: RateLimitError) -> bool:
+    # Session-key operations are refused with a 429 that reports no retry delay
+    # and no rate-limit state only when the wallet's daily submission quota is
+    # spent. That quota resets at midnight UTC, so waiting within a test run
+    # cannot succeed.
+    return error.retry_after is None and error.rate_limit is None
+
+
 def run_session_key_operation_when_ready_sync(operation: Callable[[], _Result]) -> _Result:
     """Run a sync session-key operation, retrying as ``run_session_key_operation_when_ready``."""
     rate_limit_deadline: float | None = None
@@ -52,6 +63,8 @@ def run_session_key_operation_when_ready_sync(operation: Callable[[], _Result]) 
         try:
             return operation()
         except RateLimitError as error:
+            if _is_daily_quota_refusal(error):
+                raise
             now = time.monotonic()
             if rate_limit_deadline is None:
                 rate_limit_deadline = now + _RATE_LIMIT_BUDGET_S
