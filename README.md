@@ -72,6 +72,42 @@ handle = client.merge_multiple_positions(
 outcome = handle.wait()
 ```
 
+## Directional collateral return
+
+Plan directional return for an authenticated wallet and inspect the resulting
+collateral and position changes before executing:
+
+```python
+plan = client.plan_collateral_return(scope="directional")
+print(plan.net_pusd_out, plan.position_summary)
+
+if plan.router_calls:
+    client.execute_collateral_return_plan(plan=plan).wait()
+```
+
+To spend pUSD and middle-bucket YES shares to rebuild threshold positions:
+
+```python
+from decimal import Decimal
+
+plan = client.plan_split(max_pusd_input=Decimal("25.000000"))
+print(plan.required_pusd_input, plan.position_summary)
+
+if plan.router_calls:
+    client.execute_split_plan(plan=plan).wait()
+```
+
+Set up the required trading approvals before execution. If a plan is truncated,
+wait for confirmation before planning again. For a split, pass the remaining
+pUSD budget on each new plan. Omit the return scope to plan Combo return.
+
+If you already know the two threshold position IDs, use
+`merge_directional(above_position_id, below_position_id)` or
+`split_directional(above_position_id, below_position_id)`. The two IDs can
+be passed in either order. The amount defaults to `"max"`; pass an integer
+in six-decimal base units to specify an exact amount. With an
+`AsyncSecureClient`, await the same methods and the handle's `wait()`.
+
 ## API Compatibility
 
 The SDK follows semantic versioning. Although minor releases on the 0.x line

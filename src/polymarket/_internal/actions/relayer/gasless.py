@@ -136,15 +136,21 @@ async def build_signed_payload_for_wallet_type(
     *,
     calls: list[TransactionCall],
     metadata: str,
+    safe_multisend: str | None = None,
+    max_proxy_gas_limit: int | None = None,
 ) -> RelayerEnvelope:
     """Fetch a fresh nonce, sign, and build the relayer payload for the wallet type."""
     wallet_type = ctx.wallet_type
     if wallet_type == "DEPOSIT_WALLET":
         return await build_signed_deposit_wallet_payload(ctx, calls=calls, metadata=metadata)
     if wallet_type == "POLY_PROXY":
-        return await build_signed_proxy_payload(ctx, calls=calls, metadata=metadata)
+        return await build_signed_proxy_payload(
+            ctx, calls=calls, metadata=metadata, max_gas_limit=max_proxy_gas_limit
+        )
     if wallet_type == "GNOSIS_SAFE":
-        return await build_signed_safe_payload(ctx, calls=calls, metadata=metadata)
+        return await build_signed_safe_payload(
+            ctx, calls=calls, metadata=metadata, safe_multisend=safe_multisend
+        )
     if wallet_type == "EOA":
         raise UserInputError("EOA wallets are not supported by the relayer in this SDK version")
     assert_never(wallet_type)
@@ -156,8 +162,11 @@ async def build_signed_deposit_wallet_payload(
     calls: list[TransactionCall],
     metadata: str,
     nonce: str | None = None,
+    deadline: str | None = None,
 ) -> RelayerEnvelope:
-    batch = await build_signed_deposit_wallet_batch(ctx, calls=calls, nonce=nonce)
+    batch = await build_signed_deposit_wallet_batch(
+        ctx, calls=calls, nonce=nonce, deadline=deadline
+    )
     return build_deposit_wallet_payload(
         signer_address=ctx.signer.address,
         deposit_wallet_factory=ctx.environment_config.wallet_derivation.deposit_wallet_factory,
@@ -175,13 +184,15 @@ async def build_signed_deposit_wallet_batch(
     *,
     calls: list[TransactionCall],
     nonce: str | None = None,
+    deadline: str | None = None,
 ) -> SignedDepositWalletBatch:
     if nonce is None:
         params = await fetch_execute_params(
             ctx.relayer, address=ctx.signer.address, type=RelayerTransactionType.WALLET
         )
         nonce = params.nonce
-    deadline = await _deposit_wallet_deadline(ctx)
+    if deadline is None:
+        deadline = await _deposit_wallet_deadline(ctx)
     signature = sign_deposit_wallet_batch(
         ctx.signer,
         wallet=ctx.wallet,
@@ -244,6 +255,7 @@ async def build_signed_proxy_payload(
     *,
     calls: list[TransactionCall],
     metadata: str,
+    max_gas_limit: int | None = None,
 ) -> RelayerEnvelope:
     params = await fetch_relay_payload(
         ctx.relayer, address=ctx.signer.address, type=RelayerTransactionType.PROXY
@@ -254,6 +266,8 @@ async def build_signed_proxy_payload(
     gas_limit = await _estimate_proxy_gas_limit(
         ctx, from_address=ctx.signer.address, to=to, data=data
     )
+    if max_gas_limit is not None and int(gas_limit) > max_gas_limit:
+        raise UserInputError("Directional proxy plan exceeds the simulation gas ceiling")
     hash_ = build_proxy_transaction_hash(
         from_address=EvmAddress(ctx.signer.address),
         to=EvmAddress(to),
@@ -333,12 +347,13 @@ async def build_signed_safe_payload(
     *,
     calls: list[TransactionCall],
     metadata: str,
+    safe_multisend: str | None = None,
 ) -> RelayerEnvelope:
     params = await fetch_execute_params(
         ctx.relayer, address=ctx.signer.address, type=RelayerTransactionType.SAFE
     )
     target, data, value, operation = _resolve_safe_call(
-        ctx.environment_config.safe_multisend, calls
+        safe_multisend or ctx.environment_config.safe_multisend, calls
     )
     signature = sign_safe_transaction(
         ctx.signer,
@@ -516,15 +531,21 @@ def build_signed_payload_for_wallet_type_sync(
     *,
     calls: list[TransactionCall],
     metadata: str,
+    safe_multisend: str | None = None,
+    max_proxy_gas_limit: int | None = None,
 ) -> RelayerEnvelope:
     """Fetch a fresh nonce, sign, and build the relayer payload for the wallet type."""
     wallet_type = ctx.wallet_type
     if wallet_type == "DEPOSIT_WALLET":
         return build_signed_deposit_wallet_payload_sync(ctx, calls=calls, metadata=metadata)
     if wallet_type == "POLY_PROXY":
-        return build_signed_proxy_payload_sync(ctx, calls=calls, metadata=metadata)
+        return build_signed_proxy_payload_sync(
+            ctx, calls=calls, metadata=metadata, max_gas_limit=max_proxy_gas_limit
+        )
     if wallet_type == "GNOSIS_SAFE":
-        return build_signed_safe_payload_sync(ctx, calls=calls, metadata=metadata)
+        return build_signed_safe_payload_sync(
+            ctx, calls=calls, metadata=metadata, safe_multisend=safe_multisend
+        )
     if wallet_type == "EOA":
         raise UserInputError("EOA wallets are not supported by the relayer in this SDK version")
     assert_never(wallet_type)
@@ -536,8 +557,9 @@ def build_signed_deposit_wallet_payload_sync(
     calls: list[TransactionCall],
     metadata: str,
     nonce: str | None = None,
+    deadline: str | None = None,
 ) -> RelayerEnvelope:
-    batch = build_signed_deposit_wallet_batch_sync(ctx, calls=calls, nonce=nonce)
+    batch = build_signed_deposit_wallet_batch_sync(ctx, calls=calls, nonce=nonce, deadline=deadline)
     return build_deposit_wallet_payload(
         signer_address=ctx.signer.address,
         deposit_wallet_factory=ctx.environment_config.wallet_derivation.deposit_wallet_factory,
@@ -555,13 +577,15 @@ def build_signed_deposit_wallet_batch_sync(
     *,
     calls: list[TransactionCall],
     nonce: str | None = None,
+    deadline: str | None = None,
 ) -> SignedDepositWalletBatch:
     if nonce is None:
         params = fetch_execute_params_sync(
             ctx.relayer, address=ctx.signer.address, type=RelayerTransactionType.WALLET
         )
         nonce = params.nonce
-    deadline = _deposit_wallet_deadline_sync(ctx)
+    if deadline is None:
+        deadline = _deposit_wallet_deadline_sync(ctx)
     signature = sign_deposit_wallet_batch(
         ctx.signer,
         wallet=ctx.wallet,
@@ -594,6 +618,7 @@ def build_signed_proxy_payload_sync(
     *,
     calls: list[TransactionCall],
     metadata: str,
+    max_gas_limit: int | None = None,
 ) -> RelayerEnvelope:
     params = fetch_relay_payload_sync(
         ctx.relayer, address=ctx.signer.address, type=RelayerTransactionType.PROXY
@@ -604,6 +629,8 @@ def build_signed_proxy_payload_sync(
     gas_limit = _estimate_proxy_gas_limit_sync(
         ctx, from_address=ctx.signer.address, to=to, data=data
     )
+    if max_gas_limit is not None and int(gas_limit) > max_gas_limit:
+        raise UserInputError("Directional proxy plan exceeds the simulation gas ceiling")
     hash_ = build_proxy_transaction_hash(
         from_address=EvmAddress(ctx.signer.address),
         to=EvmAddress(to),
@@ -649,12 +676,13 @@ def build_signed_safe_payload_sync(
     *,
     calls: list[TransactionCall],
     metadata: str,
+    safe_multisend: str | None = None,
 ) -> RelayerEnvelope:
     params = fetch_execute_params_sync(
         ctx.relayer, address=ctx.signer.address, type=RelayerTransactionType.SAFE
     )
     target, data, value, operation = _resolve_safe_call(
-        ctx.environment_config.safe_multisend, calls
+        safe_multisend or ctx.environment_config.safe_multisend, calls
     )
     signature = sign_safe_transaction(
         ctx.signer,

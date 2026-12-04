@@ -1,12 +1,13 @@
 from __future__ import annotations
 
+from contextlib import suppress
 from datetime import datetime
 from decimal import Decimal
 from typing import Any, Literal, Self, cast
 
 from pydantic import Field, computed_field, field_validator, model_validator
 
-from polymarket.errors import UnexpectedResponseError
+from polymarket.errors import UnexpectedResponseError, UserInputError
 from polymarket.models.base import BaseModel
 from polymarket.models.data.common import (
     ActivityType,
@@ -20,11 +21,13 @@ from polymarket.models.data.common import (
     optional_text,
 )
 from polymarket.models.data.portfolio import ComboPositionLeg
+from polymarket.models.directional import ThresholdSide
 from polymarket.models.types import (
     ClobAssetId,
     ComboActivityId,
     ComboConditionId,
     ConditionId,
+    DirectionalEventId,
     OrderSide,
     PositionId,
     validate_combo_condition_id,
@@ -301,11 +304,31 @@ class _DirectionalActivity(_KnownActivityBase):
     """A range-event split or merge; the row belongs to the whole event, not one market."""
 
     amount: Decimal = Field(validation_alias="usdc_size")
+    pairs: Decimal = Field(validation_alias="size")
+    event_id: DirectionalEventId | None = None
     title: str | None = None
+    slug: str | None = None
     icon: str | None = None
     event_slug: str | None = None
 
-    _display_text = field_validator("title", "icon", "event_slug", mode="before")(optional_text)
+    _display_text = field_validator("title", "slug", "icon", "event_slug", mode="before")(
+        optional_text
+    )
+    _pairs = field_validator("pairs", mode="before")(decimal_from_number)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _decode_event(cls, value: object) -> object:
+        from polymarket.directional import normalize_directional_event_id
+
+        if not isinstance(value, dict):
+            return value
+        data = dict(cast(dict[str, object], value))
+        condition_id = data.get("condition_id")
+        if isinstance(condition_id, str):
+            with suppress(UserInputError):
+                data["event_id"] = normalize_directional_event_id(condition_id)
+        return data
 
     @field_validator("amount", mode="before")
     @classmethod
@@ -336,6 +359,9 @@ class _ThresholdActivity(_KnownActivityBase):
 
     condition_id: ConditionId = Field(validation_alias="condition_id")
     shares: Decimal = Field(validation_alias="size")
+    event_id: DirectionalEventId | None = None
+    line: int | None = None
+    side: ThresholdSide | None = None
     title: str | None = None
     slug: str | None = None
     icon: str | None = None
@@ -347,6 +373,32 @@ class _ThresholdActivity(_KnownActivityBase):
         "title", "slug", "icon", "event_slug", "outcome", mode="before"
     )(optional_text)
     _outcome_index = field_validator("outcome_index", mode="before")(optional_outcome_index)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _decode_threshold(cls, value: object) -> object:
+        from polymarket.directional import decode_directional_condition_id
+
+        if not isinstance(value, dict):
+            return value
+        data = dict(cast(dict[str, object], value))
+        # Trading side values such as BUY/SELL do not describe a threshold side.
+        if data.get("side") not in (ThresholdSide.ABOVE, ThresholdSide.BELOW):
+            data["side"] = None
+        condition_id = data.get("condition_id")
+        if not isinstance(condition_id, str):
+            return data
+        try:
+            condition = decode_directional_condition_id(condition_id)
+        except UserInputError:
+            return data
+        if condition.condition_index & 0x8000:
+            data["event_id"] = condition.event_id
+            data["line"] = condition.condition_index & 0x7FFF
+            index = optional_outcome_index(data.get("outcome_index"))
+            if index in (0, 1):
+                data["side"] = ThresholdSide.ABOVE if index == 0 else ThresholdSide.BELOW
+        return data
 
     @field_validator("condition_id", mode="before")
     @classmethod
