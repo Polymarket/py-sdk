@@ -154,6 +154,7 @@ def test_a_session_without_a_stated_identity_is_described_by_its_claims() -> Non
     assert issued_identity(tokens) == SessionIdentity(
         signer=SIGNER.address,
         wallet=CLAIMED_WALLET,
+        wallet_type="GNOSIS_SAFE",
         clob_api_key="claimed-key",
     )
 
@@ -179,11 +180,40 @@ def test_a_stated_identity_describes_the_whole_session_without_the_token_type() 
     assert issued_identity(tokens) == SessionIdentity(
         signer=SIGNER.address,
         wallet=WALLET,
+        wallet_type="DEPOSIT_WALLET",
         clob_api_key=None,
     )
     assert issued_identity(grant) == SessionIdentity(
-        signer=SIGNER.address, wallet=None, clob_api_key=None
+        signer=SIGNER.address, wallet=None, wallet_type=None, clob_api_key=None
     )
+
+
+@pytest.mark.parametrize("signature_type", [7, "3", True])
+def test_a_wallet_type_this_version_does_not_know_leaves_the_session_usable(
+    signature_type: object,
+) -> None:
+    tokens = parse_issued_tokens(
+        {
+            "accessToken": fake_access_token(
+                sub=SIGNER.address,
+                wallet=CLAIMED_WALLET,
+                signature_type=signature_type,
+                exp=1_900_000_000,
+            ),
+            "refreshToken": "refresh",
+            "expiresIn": 900,
+            "identity": {
+                "signer": SIGNER.address,
+                "wallet": WALLET,
+                "signatureType": signature_type,
+            },
+        }
+    )
+
+    identity = issued_identity(tokens)
+    assert identity.wallet == WALLET
+    assert identity.wallet_type is None
+    assert parse_issued_claims(tokens.access_token).wallet_type is None
 
 
 @pytest.mark.parametrize(

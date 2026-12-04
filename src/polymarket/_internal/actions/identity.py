@@ -17,6 +17,7 @@ from eth_account.signers.local import LocalAccount
 from eth_utils.address import is_hex_address, to_checksum_address
 
 from polymarket._internal.hmac import build_hmac_signature
+from polymarket._internal.wallet import WalletType, stated_wallet_type
 from polymarket.auth import BearerCredentials, PlatformApiKey
 from polymarket.clients._transport import (
     AsyncTransport,
@@ -74,6 +75,8 @@ class SessionIdentity:
 
     signer: EvmAddress
     wallet: EvmAddress | None
+    # The type of `wallet` when the server states one this version knows.
+    wallet_type: WalletType | None
     clob_api_key: str | None
 
 
@@ -114,7 +117,7 @@ class AccessTokenClaims:
     sub: EvmAddress
     client_id: str | None
     wallet: EvmAddress | None
-    signature_type: int | None
+    wallet_type: WalletType | None
     clob_api_key: str | None
 
 
@@ -370,6 +373,7 @@ def session_identity_from_claims(claims: AccessTokenClaims) -> SessionIdentity:
     return SessionIdentity(
         signer=claims.sub,
         wallet=claims.wallet,
+        wallet_type=claims.wallet_type,
         clob_api_key=claims.clob_api_key,
     )
 
@@ -409,12 +413,19 @@ def issued_for(tokens: IssuedTokens, *, signer: str, wallet: str | None) -> bool
     )
 
 
+def readable_issued_identity(tokens: IssuedTokens) -> SessionIdentity | None:
+    """The identity an issued session names, or None when its response is unreadable."""
+    try:
+        return issued_identity(tokens)
+    except UnexpectedResponseError:
+        # An unreadable session fails the identity check after construction.
+        return None
+
+
 def issued_wallet(tokens: IssuedTokens) -> str | None:
     """Wallet that an issued session is bound to, if it names one."""
-    try:
-        return issued_identity(tokens).wallet
-    except UnexpectedResponseError:
-        return None
+    identity = readable_issued_identity(tokens)
+    return None if identity is None else identity.wallet
 
 
 def _raise_unusable_wallet(error: RequestRejectedError, *, wallet: str | None) -> None:
@@ -608,10 +619,6 @@ def _decode_claims(access_token: str) -> AccessTokenClaims | None:
         or sub is None
         or (wallet_claim is not None and wallet is None)
         or (client_id is not None and not isinstance(client_id, str))
-        or (
-            signature_type is not None
-            and not (_is_int(signature_type) and 0 <= cast(int, signature_type) <= 3)
-        )
         or (clob_api_key is not None and not isinstance(clob_api_key, str))
     ):
         return None
@@ -620,7 +627,8 @@ def _decode_claims(access_token: str) -> AccessTokenClaims | None:
         sub=sub,
         client_id=client_id,
         wallet=wallet,
-        signature_type=cast(int | None, signature_type),
+        # A signature type this version does not know leaves the type unstated.
+        wallet_type=None if wallet is None else stated_wallet_type(signature_type),
         clob_api_key=clob_api_key,
     )
 
@@ -640,7 +648,13 @@ def _parse_stated_identity(value: object, invalid: Exception) -> SessionIdentity
         or (clob_api_key is not None and not isinstance(clob_api_key, str))
     ):
         raise invalid
-    return SessionIdentity(signer=signer, wallet=wallet, clob_api_key=clob_api_key)
+    return SessionIdentity(
+        signer=signer,
+        wallet=wallet,
+        # A signature type this version does not know leaves the type unstated.
+        wallet_type=None if wallet is None else stated_wallet_type(payload.get("signatureType")),
+        clob_api_key=clob_api_key,
+    )
 
 
 def _parse_address(value: object) -> EvmAddress | None:

@@ -911,7 +911,10 @@ class SecureClient:
                         )
                     resolved_wallet = claims.wallet
                 account = classify_account(
-                    signer=signer.address, wallet=resolved_wallet, config=config.wallet_derivation
+                    signer=signer.address,
+                    wallet=resolved_wallet,
+                    config=config.wallet_derivation,
+                    stated_wallet_type=None if claims.wallet is None else claims.wallet_type,
                 )
                 session_credentials = credentials
             else:
@@ -966,10 +969,18 @@ class SecureClient:
                 )
                 if issued_wallet is not None:
                     resolved_wallet = _identity_actions.checksum_wallet(issued_wallet)
+                issued_identity = _identity_actions.readable_issued_identity(issued)
+                if (
+                    issued_identity is not None
+                    and issued_identity.wallet is not None
+                    and issued_identity.wallet.lower() == resolved_wallet.lower()
+                ):
+                    # The wallet type the server states wins over the local classification.
                     account = classify_account(
                         signer=signer.address,
                         wallet=resolved_wallet,
                         config=config.wallet_derivation,
+                        stated_wallet_type=issued_identity.wallet_type,
                     )
         except BaseException:
             auth.close()
@@ -1179,6 +1190,15 @@ class SecureClient:
                 binding_wallet = requested
                 ctx.session.bind_wallet(
                     requested, partial(_upgrade_session_sync, ctx.auth, wallet=requested)
+                )
+            identity = ctx.session.identity
+            if identity.wallet is not None and identity.wallet.lower() == requested.lower():
+                # The wallet type the server states wins over the local classification.
+                account = classify_account(
+                    signer=ctx.signer.address,
+                    wallet=requested,
+                    config=ctx.environment_config.wallet_derivation,
+                    stated_wallet_type=identity.wallet_type,
                 )
             upgraded = type(self)._construct_for_wallet(
                 signer=ctx.signer,

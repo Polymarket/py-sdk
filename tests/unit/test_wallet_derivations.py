@@ -104,3 +104,26 @@ def test_classify_account_treats_unrelated_wallet_as_session_key_wallet() -> Non
 
     assert result.wallet_type == "DEPOSIT_WALLET"
     assert result.signer_type == "SESSION_KEY"
+
+
+def test_classify_account_prefers_the_wallet_type_the_server_states() -> None:
+    config = PRODUCTION_CONFIG.wallet_derivation
+    foreign = "0x0000000000000000000000000000000000000002"
+
+    stated_proxy = classify_account(
+        signer=SIGNER, wallet=EXPECTED_SAFE, config=config, stated_wallet_type="POLY_PROXY"
+    )
+    assert (stated_proxy.signer_type, stated_proxy.wallet_type) == ("OWNER", "POLY_PROXY")
+    # A Safe the signer does not derive is still the signer's own.
+    foreign_safe = classify_account(
+        signer=SIGNER, wallet=foreign, config=config, stated_wallet_type="GNOSIS_SAFE"
+    )
+    assert (foreign_safe.signer_type, foreign_safe.wallet_type) == ("OWNER", "GNOSIS_SAFE")
+    # A Deposit Wallet the signer does not derive is held through a session key.
+    foreign_deposit = classify_account(
+        signer=SIGNER, wallet=foreign, config=config, stated_wallet_type="DEPOSIT_WALLET"
+    )
+    assert (foreign_deposit.signer_type, foreign_deposit.wallet_type) == (
+        "SESSION_KEY",
+        "DEPOSIT_WALLET",
+    )
