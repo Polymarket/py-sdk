@@ -228,7 +228,8 @@ def test_place_limit_order_does_not_recover_on_non_allowance_400() -> None:
     assert paths == ["/order"]
 
 
-def test_place_limit_order_recovers_buy_with_approve_max_then_retries() -> None:
+@pytest.mark.parametrize("update_status", [200, 404], ids=("refreshed", "refresh-unavailable"))
+def test_place_limit_order_recovers_buy_with_approve_max_then_retries(update_status: int) -> None:
     public_captured: list[httpx.Request] = []
     secure_captured: list[httpx.Request] = []
     relayer_captured: list[httpx.Request] = []
@@ -252,7 +253,7 @@ def test_place_limit_order_recovers_buy_with_approve_max_then_retries() -> None:
             )
         if path == "/balance-allowance/update":
             return httpx.Response(
-                200,
+                update_status,
                 json={"balance": "100000000", "allowances": {_STANDARD_EXCHANGE: "99999999999"}},
                 request=request,
             )

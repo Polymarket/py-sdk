@@ -1,8 +1,16 @@
 from datetime import datetime
 from decimal import Decimal
+from enum import StrEnum
 from typing import Annotated, Any, Literal, cast
 
-from pydantic import AliasChoices, Field, TypeAdapter, computed_field, field_validator
+from pydantic import (
+    AliasChoices,
+    Field,
+    TypeAdapter,
+    computed_field,
+    field_validator,
+    model_validator,
+)
 
 from polymarket.models.base import BaseModel
 from polymarket.models.clob._validators import (
@@ -31,14 +39,96 @@ class MarketEventMessage(BaseModel):
     description: str | None = None
 
 
+class OrderBookSequence(BaseModel):
+    """Position of an order book update in its update stream.
+
+    A book snapshot reports the position it reflects. Each level update after it
+    advances ``value`` by one within the same ``epoch``. A different ``epoch`` or a
+    skipped ``value`` means updates were missed.
+    """
+
+    epoch: str
+    value: int
+
+
+class OrderBookUpdateAction(StrEnum):
+    """How to handle an order book level update."""
+
+    APPLY = "apply"
+    """Apply the update to the local book."""
+    IGNORE = "ignore"
+    """The local book already reflects the update."""
+    RESYNC = "resync"
+    """Updates were missed. Stop applying updates and rebuild the local book from
+    the next book event, for example by subscribing to the market again."""
+
+
+def check_order_book_update(
+    current: OrderBookSequence | None, update: OrderBookSequence | None
+) -> OrderBookUpdateAction:
+    """Check a level update against the position of a local order book.
+
+    Track the position per asset: set it from each book event's ``sequence`` and
+    from each applied price change's ``sequence``. When either position is
+    unknown, the update is applied.
+
+    Keep the position unchanged on ``RESYNC``. Every later update for that asset
+    then also returns ``RESYNC``, until the next book event replaces the position.
+
+    Example::
+
+        positions: dict[str, OrderBookSequence | None] = {}
+
+        async for event in stream:
+            if isinstance(event, MarketBookEvent):
+                positions[event.payload.asset_id] = event.payload.sequence
+            elif isinstance(event, MarketPriceChangeEvent):
+                for change in event.payload.price_changes:
+                    action = check_order_book_update(
+                        positions.get(change.asset_id), change.sequence
+                    )
+                    if action is OrderBookUpdateAction.APPLY:
+                        positions[change.asset_id] = change.sequence
+                    elif action is OrderBookUpdateAction.RESYNC:
+                        # Keep the position. Wait for the next book event,
+                        # for example by subscribing to the market again.
+                        pass
+    """
+    if current is None or update is None:
+        return OrderBookUpdateAction.APPLY
+    if current.epoch != update.epoch:
+        return OrderBookUpdateAction.RESYNC
+    if update.value <= current.value:
+        return OrderBookUpdateAction.IGNORE
+    if update.value == current.value + 1:
+        return OrderBookUpdateAction.APPLY
+    return OrderBookUpdateAction.RESYNC
+
+
+def _lift_order_book_sequence(data: object) -> object:
+    if not isinstance(data, dict):
+        return data
+    fields = dict(cast(dict[str, object], data))
+    # Some feeds send their own top-level ``sequence`` counter; it is not the book position.
+    if not isinstance(fields.get("sequence"), (dict, OrderBookSequence)):
+        fields.pop("sequence", None)
+    epoch = fields.pop("publisher_epoch", None)
+    value = fields.pop("level_mutation_seq", None)
+    if epoch and value is not None:
+        fields["sequence"] = {"epoch": epoch, "value": value}
+    return fields
+
+
 class PriceChange(BaseModel):
     asset_id: ClobAssetId = Field(validation_alias=AliasChoices("asset_id", "token_id"))
     price: Decimal
     size: Decimal
     side: Literal["BUY", "SELL"]
     hash: str | None = None
+    """Legacy book hash, ``None`` when not provided; use ``sequence`` to detect missed updates."""
     best_bid: Decimal | None = None
     best_ask: Decimal | None = None
+    sequence: OrderBookSequence | None = None
 
     @computed_field
     @property
@@ -46,6 +136,16 @@ class PriceChange(BaseModel):
         """Deprecated alias for :attr:`asset_id`."""
 
         return self.asset_id
+
+    @model_validator(mode="before")
+    @classmethod
+    def _lift_sequence(cls, data: object) -> object:
+        return _lift_order_book_sequence(data)
+
+    @field_validator("hash", mode="before")
+    @classmethod
+    def _parse_hash(cls, value: object) -> object:
+        return None if value == "" else value
 
     @field_validator("price", "size", mode="before")
     @classmethod
@@ -75,11 +175,13 @@ class MarketBookPayload(BaseModel):
     bids: tuple[OrderBookLevel, ...]
     asks: tuple[OrderBookLevel, ...]
     hash: str | None = None
+    """Legacy book hash, ``None`` when not provided; use ``sequence`` to detect missed updates."""
     timestamp: datetime | None = None
     min_order_size: Decimal | None = None
     tick_size: Decimal | None = None
     neg_risk: bool | None = None
     last_trade_price: Decimal | None = None
+    sequence: OrderBookSequence | None = None
 
     @computed_field
     @property
@@ -87,6 +189,16 @@ class MarketBookPayload(BaseModel):
         """Deprecated alias for :attr:`asset_id`."""
 
         return self.asset_id
+
+    @model_validator(mode="before")
+    @classmethod
+    def _lift_sequence(cls, data: object) -> object:
+        return _lift_order_book_sequence(data)
+
+    @field_validator("hash", mode="before")
+    @classmethod
+    def _parse_hash(cls, value: object) -> object:
+        return None if value == "" else value
 
     @field_validator("min_order_size", "tick_size", "last_trade_price", mode="before")
     @classmethod
@@ -412,6 +524,9 @@ __all__ = [
     "MarketTickSizeChangePayload",
     "NewMarketEvent",
     "NewMarketPayload",
+    "OrderBookSequence",
+    "OrderBookUpdateAction",
     "PriceChange",
+    "check_order_book_update",
     "parse_market_event",
 ]

@@ -46,7 +46,10 @@ class OrderBook(BaseModel):
     tick_size: Decimal
     neg_risk: bool
     last_trade_price: Decimal | None = None
-    hash: str
+    hash: str | None = None
+    """Legacy book hash, ``None`` when the venue does not provide one. To detect
+    missed updates on the market stream, use the ``sequence`` of book events and
+    price changes."""
 
     @computed_field
     @property
@@ -59,6 +62,11 @@ class OrderBook(BaseModel):
     @classmethod
     def _parse_timestamp(cls, value: object) -> object:
         return _parse_epoch_ms_timestamp(value)
+
+    @field_validator("hash", mode="before")
+    @classmethod
+    def _parse_hash(cls, value: object) -> object:
+        return None if value == "" else value
 
     @field_validator("min_order_size", "tick_size", mode="before")
     @classmethod

@@ -18,9 +18,13 @@ from polymarket.models.clob.market_events import (
     MarketResolvedEvent,
     MarketTickSizeChangeEvent,
     NewMarketEvent,
+    OrderBookSequence,
+    OrderBookUpdateAction,
     PriceChange,
+    check_order_book_update,
     parse_market_event,
 )
+from polymarket.models.clob.order_book import OrderBook
 
 _BOOK: dict[str, Any] = {
     "event_type": "book",
@@ -152,6 +156,151 @@ def test_price_change_event_parses_nested_changes() -> None:
     assert len(event.payload.price_changes) == 1
     assert event.payload.price_changes[0].token_id == "token-a"
     assert event.payload.price_changes[0].side == "BUY"
+
+
+_EPOCH = "6f9619ff-8b86-4d01-b42d-00c04fc964ff"
+
+
+def test_book_and_price_change_events_expose_the_book_sequence() -> None:
+    book = parse_market_event(
+        {**_BOOK, "hash": "", "publisher_epoch": _EPOCH, "level_mutation_seq": "7"}
+    )
+    change = parse_market_event(
+        {
+            **_PRICE_CHANGE,
+            "price_changes": [
+                {
+                    **_PRICE_CHANGE["price_changes"][0],
+                    "hash": "",
+                    "publisher_epoch": _EPOCH,
+                    "level_mutation_seq": "8",
+                }
+            ],
+        }
+    )
+
+    assert isinstance(book, MarketBookEvent)
+    assert isinstance(change, MarketPriceChangeEvent)
+    assert book.payload.sequence == OrderBookSequence(epoch=_EPOCH, value=7)
+    assert change.payload.price_changes[0].sequence == OrderBookSequence(epoch=_EPOCH, value=8)
+
+
+@pytest.mark.parametrize("wire_hash", ["", None], ids=("empty", "null"))
+def test_book_and_price_change_events_normalize_a_missing_hash_to_none(
+    wire_hash: str | None,
+) -> None:
+    book = parse_market_event({**_BOOK, "hash": wire_hash})
+    change = parse_market_event(
+        {
+            **_PRICE_CHANGE,
+            "price_changes": [{**_PRICE_CHANGE["price_changes"][0], "hash": wire_hash}],
+        }
+    )
+
+    assert isinstance(book, MarketBookEvent)
+    assert isinstance(change, MarketPriceChangeEvent)
+    assert book.payload.hash is None
+    assert change.payload.price_changes[0].hash is None
+
+
+def test_order_book_hash_is_optional() -> None:
+    wire: dict[str, Any] = {
+        "market": "0xmarket",
+        "asset_id": "1",
+        "bids": [],
+        "asks": [],
+        "min_order_size": "5",
+        "tick_size": "0.01",
+        "neg_risk": False,
+    }
+
+    assert OrderBook.model_validate(wire).hash is None
+    assert OrderBook.model_validate({**wire, "hash": ""}).hash is None
+    assert OrderBook.model_validate({**wire, "hash": "a" * 40}).hash == "a" * 40
+
+
+def test_book_sequence_reads_the_rust_feed_shape() -> None:
+    # Shape of a book frame on the Rust subscriptions feed, captured on preprod 2026-12-02.
+    book = parse_market_event(
+        {
+            **_BOOK,
+            "domain": 80002,
+            "engine_completed_at_ns": 1796200210185156489,
+            "event_index": 0,
+            "item_index": 0,
+            "level_mutation_seq": 4,
+            "publisher_epoch": _EPOCH,
+            "sequence": 8484659824,
+        }
+    )
+
+    assert isinstance(book, MarketBookEvent)
+    assert book.payload.sequence == OrderBookSequence(epoch=_EPOCH, value=4)
+
+
+def test_book_sequence_ignores_a_feed_counter_without_epoch() -> None:
+    book = parse_market_event({**_BOOK, "sequence": 8484659824})
+
+    assert isinstance(book, MarketBookEvent)
+    assert book.payload.sequence is None
+
+
+def test_price_change_sequence_reads_a_json_integer() -> None:
+    change = parse_market_event(
+        {
+            **_PRICE_CHANGE,
+            "price_changes": [
+                {
+                    **_PRICE_CHANGE["price_changes"][0],
+                    "publisher_epoch": _EPOCH,
+                    "level_mutation_seq": 5,
+                }
+            ],
+        }
+    )
+
+    assert isinstance(change, MarketPriceChangeEvent)
+    assert change.payload.price_changes[0].sequence == OrderBookSequence(epoch=_EPOCH, value=5)
+
+
+def test_book_sequence_is_none_when_the_epoch_is_empty() -> None:
+    book = parse_market_event({**_BOOK, "publisher_epoch": "", "level_mutation_seq": "0"})
+
+    assert isinstance(book, MarketBookEvent)
+    assert book.payload.sequence is None
+
+
+def _at(value: int, epoch: str = "epoch-1") -> OrderBookSequence:
+    return OrderBookSequence(epoch=epoch, value=value)
+
+
+@pytest.mark.parametrize(
+    ("current", "update", "expected"),
+    [
+        (_at(5), _at(6), OrderBookUpdateAction.APPLY),
+        (_at(5), _at(5), OrderBookUpdateAction.IGNORE),
+        (_at(5), _at(3), OrderBookUpdateAction.IGNORE),
+        (_at(5), _at(7), OrderBookUpdateAction.RESYNC),
+        (_at(5), _at(6, "epoch-2"), OrderBookUpdateAction.RESYNC),
+        (None, _at(9), OrderBookUpdateAction.APPLY),
+        (_at(5), None, OrderBookUpdateAction.APPLY),
+    ],
+    ids=("next", "same", "older", "skipped", "new-epoch", "unknown-book", "unsequenced"),
+)
+def test_check_order_book_update(
+    current: OrderBookSequence | None,
+    update: OrderBookSequence | None,
+    expected: OrderBookUpdateAction,
+) -> None:
+    assert check_order_book_update(current, update) is expected
+
+
+def test_check_order_book_update_keeps_resyncing_until_the_next_snapshot() -> None:
+    position = _at(5)
+
+    assert check_order_book_update(position, _at(7)) is OrderBookUpdateAction.RESYNC
+    assert check_order_book_update(position, _at(8)) is OrderBookUpdateAction.RESYNC
+    assert check_order_book_update(_at(10), _at(11)) is OrderBookUpdateAction.APPLY
 
 
 def test_last_trade_price_event_parses() -> None:
