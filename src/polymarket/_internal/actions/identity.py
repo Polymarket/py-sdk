@@ -17,6 +17,7 @@ from eth_account.signers.local import LocalAccount
 from eth_utils.address import is_hex_address, to_checksum_address
 
 from polymarket._internal.hmac import build_hmac_signature
+from polymarket._internal.wallet import WalletType, stated_wallet_type
 from polymarket.auth import BearerCredentials, PlatformApiKey
 from polymarket.clients._transport import (
     AsyncTransport,
@@ -64,12 +65,32 @@ _SESSION_ONLY_PATHS = frozenset({REFRESH_PATH, LOGOUT_PATH})
 
 
 @dataclass(frozen=True, slots=True)
+class SessionIdentity:
+    """Who a session acts for, as one response describes it.
+
+    It comes whole from the identity that a response states, or otherwise from
+    the claims of the access token that the response issued. The two sources are
+    never combined.
+    """
+
+    signer: EvmAddress
+    wallet: EvmAddress | None
+    # The type of `wallet` when the server states one this version knows.
+    wallet_type: WalletType | None
+    clob_api_key: str | None
+
+
+@dataclass(frozen=True, slots=True)
 class IssuedTokens:
-    """A token pair and the access token's lifetime in seconds when it was issued."""
+    """A token pair and the access token's lifetime in seconds when it was issued.
+
+    ``identity`` is the session identity that the response states, if it states one.
+    """
 
     access_token: str
     refresh_token: str
     expires_in: int
+    identity: SessionIdentity | None = None
 
     @property
     def credentials(self) -> BearerCredentials:
@@ -78,21 +99,25 @@ class IssuedTokens:
 
 @dataclass(frozen=True, slots=True)
 class AccessTokenGrant:
-    """A new access token for an existing session; the refresh token does not change."""
+    """A new access token for an existing session; the refresh token does not change.
+
+    ``identity`` is the session identity that the response states, if it states one.
+    """
 
     access_token: str
     expires_in: int
+    identity: SessionIdentity | None = None
 
 
 @dataclass(frozen=True, slots=True)
 class AccessTokenClaims:
-    """Unverified access-token claims, used only for scheduling and identity continuity."""
+    """Unverified access-token claims: the session identity when a response states none."""
 
     exp: int
     sub: EvmAddress
     client_id: str | None
     wallet: EvmAddress | None
-    signature_type: int | None
+    wallet_type: WalletType | None
     clob_api_key: str | None
 
 
@@ -296,15 +321,18 @@ def parse_issued_tokens(data: object) -> IssuedTokens:
     if (
         not _is_nonempty_str(access_token)
         or not _is_nonempty_str(refresh_token)
-        or payload.get("tokenType") != "Bearer"
         or not _is_positive_int(expires_in)
-        or not (_is_int(refresh_expires_in) and cast(int, refresh_expires_in) >= 0)
+        or (
+            refresh_expires_in is not None
+            and not (_is_int(refresh_expires_in) and cast(int, refresh_expires_in) >= 0)
+        )
     ):
         raise invalid
     return IssuedTokens(
         access_token=cast(str, access_token),
         refresh_token=cast(str, refresh_token),
         expires_in=cast(int, expires_in),
+        identity=_parse_stated_identity(payload.get("identity"), invalid),
     )
 
 
@@ -313,13 +341,13 @@ def parse_access_token_grant(data: object) -> AccessTokenGrant:
     payload = _as_object(data, invalid)
     access_token = payload.get("accessToken")
     expires_in = payload.get("expiresIn")
-    if (
-        not _is_nonempty_str(access_token)
-        or payload.get("tokenType") != "Bearer"
-        or not _is_positive_int(expires_in)
-    ):
+    if not _is_nonempty_str(access_token) or not _is_positive_int(expires_in):
         raise invalid
-    return AccessTokenGrant(access_token=cast(str, access_token), expires_in=cast(int, expires_in))
+    return AccessTokenGrant(
+        access_token=cast(str, access_token),
+        expires_in=cast(int, expires_in),
+        identity=_parse_stated_identity(payload.get("identity"), invalid),
+    )
 
 
 def parse_access_token_claims(access_token: str) -> AccessTokenClaims:
@@ -340,21 +368,33 @@ def parse_issued_claims(access_token: str) -> AccessTokenClaims:
     return claims
 
 
-def same_session_identity(a: AccessTokenClaims, b: AccessTokenClaims) -> bool:
-    return (
-        a.sub.lower() == b.sub.lower()
-        and a.client_id == b.client_id
-        and _lower(a.wallet) == _lower(b.wallet)
-        and a.signature_type == b.signature_type
-        and a.clob_api_key == b.clob_api_key
+def session_identity_from_claims(claims: AccessTokenClaims) -> SessionIdentity:
+    """The session identity that access-token claims describe."""
+    return SessionIdentity(
+        signer=claims.sub,
+        wallet=claims.wallet,
+        wallet_type=claims.wallet_type,
+        clob_api_key=claims.clob_api_key,
     )
 
 
-def trading_identity(claims: AccessTokenClaims) -> str:
+def issued_identity(response: IssuedTokens | AccessTokenGrant) -> SessionIdentity:
+    """The identity a response states, or else the claims of the access token it issued."""
+    if response.identity is not None:
+        return response.identity
+    return session_identity_from_claims(parse_issued_claims(response.access_token))
+
+
+def same_session_owner(a: SessionIdentity, b: SessionIdentity) -> bool:
+    """Whether two identities belong to the same session owner. The server checks the rest."""
+    return a.signer.lower() == b.signer.lower()
+
+
+def trading_identity(identity: SessionIdentity) -> str:
     """Return the order owner for a session."""
-    if not claims.clob_api_key:
+    if not identity.clob_api_key:
         raise UserInputError("This session has no trading identity. Sign in again to place orders.")
-    return claims.clob_api_key
+    return identity.clob_api_key
 
 
 def issued_for(tokens: IssuedTokens, *, signer: str, wallet: str | None) -> bool:
@@ -362,16 +402,30 @@ def issued_for(tokens: IssuedTokens, *, signer: str, wallet: str | None) -> bool
 
     Without a requested wallet, only the signer is checked.
     """
-    claims = _decode_claims(tokens.access_token)
-    if claims is None or claims.sub.lower() != signer.lower():
+    try:
+        identity = issued_identity(tokens)
+    except UnexpectedResponseError:
         return False
-    return wallet is None or (claims.wallet is not None and claims.wallet.lower() == wallet.lower())
+    if identity.signer.lower() != signer.lower():
+        return False
+    return wallet is None or (
+        identity.wallet is not None and identity.wallet.lower() == wallet.lower()
+    )
+
+
+def readable_issued_identity(tokens: IssuedTokens) -> SessionIdentity | None:
+    """The identity an issued session names, or None when its response is unreadable."""
+    try:
+        return issued_identity(tokens)
+    except UnexpectedResponseError:
+        # An unreadable session fails the identity check after construction.
+        return None
 
 
 def issued_wallet(tokens: IssuedTokens) -> str | None:
-    """Wallet that an issued session is bound to, if the token carries one."""
-    claims = _decode_claims(tokens.access_token)
-    return None if claims is None else claims.wallet
+    """Wallet that an issued session is bound to, if it names one."""
+    identity = readable_issued_identity(tokens)
+    return None if identity is None else identity.wallet
 
 
 def _raise_unusable_wallet(error: RequestRejectedError, *, wallet: str | None) -> None:
@@ -565,10 +619,6 @@ def _decode_claims(access_token: str) -> AccessTokenClaims | None:
         or sub is None
         or (wallet_claim is not None and wallet is None)
         or (client_id is not None and not isinstance(client_id, str))
-        or (
-            signature_type is not None
-            and not (_is_int(signature_type) and 0 <= cast(int, signature_type) <= 3)
-        )
         or (clob_api_key is not None and not isinstance(clob_api_key, str))
     ):
         return None
@@ -577,7 +627,32 @@ def _decode_claims(access_token: str) -> AccessTokenClaims | None:
         sub=sub,
         client_id=client_id,
         wallet=wallet,
-        signature_type=cast(int | None, signature_type),
+        # A signature type this version does not know leaves the type unstated.
+        wallet_type=None if wallet is None else stated_wallet_type(signature_type),
+        clob_api_key=clob_api_key,
+    )
+
+
+def _parse_stated_identity(value: object, invalid: Exception) -> SessionIdentity | None:
+    """Parse the session identity that an authentication response states, if any."""
+    if value is None:
+        return None
+    payload = _as_object(value, invalid)
+    signer = _parse_address(payload.get("signer"))
+    wallet_field = payload.get("wallet")
+    wallet = _parse_address(wallet_field)
+    clob_api_key = payload.get("clobApiKey")
+    if (
+        signer is None
+        or (wallet_field is not None and wallet is None)
+        or (clob_api_key is not None and not isinstance(clob_api_key, str))
+    ):
+        raise invalid
+    return SessionIdentity(
+        signer=signer,
+        wallet=wallet,
+        # A signature type this version does not know leaves the type unstated.
+        wallet_type=None if wallet is None else stated_wallet_type(payload.get("signatureType")),
         clob_api_key=clob_api_key,
     )
 
@@ -630,10 +705,6 @@ def _is_iso_datetime(value: str) -> bool:
     return True
 
 
-def _lower(value: str | None) -> str | None:
-    return None if value is None else value.lower()
-
-
 __all__ = [
     "AUTH_PATH_PREFIX",
     "BIND_PATH",
@@ -647,6 +718,7 @@ __all__ = [
     "AccessTokenGrant",
     "IssuedTokens",
     "OwnershipChallenge",
+    "SessionIdentity",
     "build_bearer_headers",
     "build_challenge_request",
     "build_login_request",
@@ -660,6 +732,7 @@ __all__ = [
     "issue_migrated_session",
     "issue_migrated_session_sync",
     "issued_for",
+    "issued_identity",
     "issued_wallet",
     "make_platform_header_resolver",
     "make_platform_header_resolver_sync",
@@ -674,7 +747,8 @@ __all__ = [
     "request_ownership_challenge_sync",
     "revoke_session",
     "revoke_session_sync",
-    "same_session_identity",
+    "same_session_owner",
+    "session_identity_from_claims",
     "sign_ownership_challenge",
     "signer_from_private_key",
     "trading_identity",

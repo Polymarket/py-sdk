@@ -1,3 +1,4 @@
+# pyright: reportPrivateUsage=false
 """Session lifecycle against the live authentication service.
 
 Side effects: each metered test opens its own sessions and revokes them when it
@@ -26,6 +27,7 @@ from polymarket import (
     BearerCredentials,
     BuilderApiKey,
     Environment,
+    PolymarketError,
     PublicClient,
     RequestRejectedError,
     SecureClient,
@@ -99,7 +101,7 @@ def test_restored_session_reports_renewals_and_shares_explicit_ones(
         )
         try:
             first, second = await asyncio.gather(
-                restored.refresh_credentials(), restored.refresh_credentials()
+                restored._refresh_credentials(), restored._refresh_credentials()
             )
             assert first == second
             await restored.list_open_orders().first_page()
@@ -230,7 +232,7 @@ def test_session_without_a_wallet_skips_wallet_setup_until_upgraded(
         with pytest.raises(RuntimeError):
             _ = onboarding.credentials
         client.list_open_orders().first_page()
-        renewed = client.refresh_credentials()
+        renewed = client._refresh_credentials()
         assert identity.parse_access_token_claims(renewed.access_token).wallet == account.address
     finally:
         client.end_authentication()
@@ -301,6 +303,39 @@ def test_ended_session_no_longer_restores_a_client(
 
 @pytest.mark.integration
 @pytest.mark.metered
+def test_renewing_a_session_ended_by_another_client_reports_the_rejection_once(
+    deposit_wallet_private_key: str,
+    deposit_wallet_address: str,
+    integration_environment: Environment,
+) -> None:
+    failures: list[PolymarketError] = []
+    client = SecureClient.create(
+        private_key=deposit_wallet_private_key,
+        wallet=deposit_wallet_address,
+        environment=integration_environment,
+        on_refresh_failed=failures.append,
+    )
+    try:
+        # Both clients share one session, so ending it here ends it for both.
+        SecureClient.create(
+            private_key=deposit_wallet_private_key,
+            wallet=deposit_wallet_address,
+            credentials=client.credentials,
+            environment=integration_environment,
+        ).end_authentication()
+
+        for _ in range(2):
+            with pytest.raises(RequestRejectedError):
+                client._refresh_credentials()
+    finally:
+        client.close()
+
+    assert len(failures) == 1
+    assert isinstance(failures[0], RequestRejectedError)
+
+
+@pytest.mark.integration
+@pytest.mark.metered
 def test_sync_restored_session_reports_renewals_and_reads(
     deposit_wallet_private_key: str,
     deposit_wallet_address: str,
@@ -331,7 +366,7 @@ def test_sync_restored_session_reports_renewals_and_reads(
             )
         restored.list_open_orders().first_page()
 
-        renewed = restored.refresh_credentials()
+        renewed = restored._refresh_credentials()
         assert renewed == restored.credentials
         # One renewal while restoring and one explicit.
         assert changes == [changes[0], renewed]
@@ -549,7 +584,7 @@ def test_sync_rebind_moves_the_session_between_wallets_of_the_signer(
         assert changes[-1] == client.credentials
         client.list_open_orders().first_page()
 
-        renewed = client.refresh_credentials()
+        renewed = client._refresh_credentials()
         renewed_wallet = identity.parse_access_token_claims(renewed.access_token).wallet
         assert renewed_wallet is not None
         assert renewed_wallet.lower() == deposit_wallet_address.lower()

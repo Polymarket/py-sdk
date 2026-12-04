@@ -6,7 +6,6 @@ import asyncio
 import contextlib
 from collections.abc import Awaitable, Callable
 
-from polymarket._internal.actions.identity import parse_access_token_claims
 from polymarket._internal.auth_session import (
     RENEWAL_LEAD_SECONDS,
     AsyncAuthSession,
@@ -53,7 +52,7 @@ class SocketAuthentication:
         self._tasks: set[asyncio.Task[None]] = set()
         self._unlisten: Callable[[], None] | None = None
         self._unfail: Callable[[], None] | None = None
-        self._wallet = _wallet_key(session.claims.wallet)
+        self._wallet = _wallet_key(session.identity.wallet)
 
     async def prepare(self) -> BearerCredentials:
         """Return credentials for a new connection, waiting for a due renewal.
@@ -147,7 +146,8 @@ class SocketAuthentication:
             self._renewing = False
 
     def _names_own_wallet(self, access_token: str) -> bool:
-        return _wallet_key(parse_access_token_claims(access_token).wallet) == self._wallet
+        identity = self._session.identity_of(access_token)
+        return identity is not None and _wallet_key(identity.wallet) == self._wallet
 
     def _is_current(self, generation: int) -> bool:
         return self._active and generation == self._generation
