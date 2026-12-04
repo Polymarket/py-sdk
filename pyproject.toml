@@ -70,6 +70,14 @@ docs = [
   "sphinx>=8,<10",
 ]
 
+# Resolve all packages from Chainguard Libraries. Credentials come from
+# UV_INDEX_CHAINGUARD_USERNAME / UV_INDEX_CHAINGUARD_PASSWORD.
+# Contact the IT team for access to a Chainguard token.
+[[tool.uv.index]]
+name = "chainguard"
+url = "https://libraries.cgr.dev/python/simple/"
+default = true
+
 [tool.hatch.build]
 exclude = [
   "/.github",

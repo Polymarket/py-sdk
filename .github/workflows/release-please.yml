@@ -27,6 +27,9 @@ jobs:
     needs: release-please
     if: ${{ needs.release-please.outputs.releases_created == 'true' }}
     runs-on: ubuntu-latest
+    env:
+      UV_INDEX_CHAINGUARD_USERNAME: ${{ secrets.CHAINGUARD_PY_USERNAME }}
+      UV_INDEX_CHAINGUARD_PASSWORD: ${{ secrets.CHAINGUARD_PY_PASSWORD }}
     permissions:
       contents: read
     outputs:
@@ -80,6 +83,9 @@ jobs:
     needs: [release-please, publish]
     if: ${{ needs.release-please.outputs.releases_created == 'true' }}
     runs-on: ubuntu-latest
+    env:
+      UV_INDEX_CHAINGUARD_USERNAME: ${{ secrets.CHAINGUARD_PY_USERNAME }}
+      UV_INDEX_CHAINGUARD_PASSWORD: ${{ secrets.CHAINGUARD_PY_PASSWORD }}
     permissions:
       contents: write
 
