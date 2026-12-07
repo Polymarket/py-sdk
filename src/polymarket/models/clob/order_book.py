@@ -12,6 +12,7 @@ from polymarket.models._validators import parse_decimal_string
 from polymarket.models.base import BaseModel
 from polymarket.models.clob._validators import (
     _parse_epoch_ms_timestamp,  # pyright: ignore[reportPrivateUsage]
+    parse_order_book_hash,
 )
 from polymarket.models.types import ClobAssetId, ConditionId
 
@@ -66,7 +67,7 @@ class OrderBook(BaseModel):
     @field_validator("hash", mode="before")
     @classmethod
     def _parse_hash(cls, value: object) -> object:
-        return None if value == "" else value
+        return parse_order_book_hash(value)
 
     @field_validator("min_order_size", "tick_size", mode="before")
     @classmethod

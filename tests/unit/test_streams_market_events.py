@@ -181,9 +181,9 @@ def test_book_and_price_change_events_expose_the_book_sequence() -> None:
     assert change.payload.price_changes[0].sequence == OrderBookSequence(epoch=_EPOCH, value=8)
 
 
-@pytest.mark.parametrize("wire_hash", ["", None], ids=("empty", "null"))
+@pytest.mark.parametrize("wire_hash", ["", None, 7], ids=("empty", "null", "non-string"))
 def test_book_and_price_change_events_normalize_a_missing_hash_to_none(
-    wire_hash: str | None,
+    wire_hash: object,
 ) -> None:
     book = parse_market_event({**_BOOK, "hash": wire_hash})
     change = parse_market_event(
@@ -215,13 +215,12 @@ def test_order_book_hash_is_optional() -> None:
     assert OrderBook.model_validate({**wire, "hash": "a" * 40}).hash == "a" * 40
 
 
-def test_book_sequence_reads_the_rust_feed_shape() -> None:
-    # Shape of a book frame on the Rust subscriptions feed, captured on preprod 2026-12-02.
+def test_book_sequence_reads_a_json_integer_and_ignores_the_frame_counter() -> None:
+    # A frame can carry its own top-level ``sequence`` counter; only ``epoch`` and
+    # ``seq`` give the book position.
     book = parse_market_event(
         {
             **_BOOK,
-            "domain": 80002,
-            "engine_completed_at_ns": 1796200210185156489,
             "event_index": 0,
             "item_index": 0,
             "seq": 4,
@@ -261,6 +260,24 @@ def test_price_change_sequence_reads_a_json_integer() -> None:
 
 def test_book_sequence_is_none_when_the_epoch_is_empty() -> None:
     book = parse_market_event({**_BOOK, "epoch": "", "seq": "0"})
+
+    assert isinstance(book, MarketBookEvent)
+    assert book.payload.sequence is None
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"epoch": _EPOCH, "seq": ""},
+        {"epoch": _EPOCH, "seq": -1},
+        {"epoch": _EPOCH, "seq": 1.5},
+        {"epoch": _EPOCH, "seq": True},
+        {"epoch": 1, "seq": 1},
+    ],
+    ids=("empty-seq", "negative-seq", "fractional-seq", "boolean-seq", "numeric-epoch"),
+)
+def test_book_event_keeps_parsing_with_a_malformed_sequence(fields: dict[str, Any]) -> None:
+    book = parse_market_event({**_BOOK, **fields})
 
     assert isinstance(book, MarketBookEvent)
     assert book.payload.sequence is None

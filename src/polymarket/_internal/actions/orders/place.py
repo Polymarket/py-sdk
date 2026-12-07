@@ -154,11 +154,7 @@ async def _refresh_balance_allowance(client: AsyncSecureClient, signed_order: Si
         signature_type=signature_type,
     )
     # /balance-allowance/update is a side-effect endpoint; body is not consumed.
-    try:
-        await ctx.secure_clob.get_bytes(update_path, params=update_params)
-    except RequestRejectedError as error:
-        if error.status != 404:
-            raise
+    await ctx.secure_clob.get_bytes(update_path, params=update_params)
     fetch_path, fetch_params = _account_actions.build_balance_allowance_request(
         asset_type=asset_type,
         asset_id=asset_id,
@@ -178,11 +174,7 @@ def _refresh_balance_allowance_sync(client: SecureClient, signed_order: SignedOr
         asset_id=asset_id,
         signature_type=signature_type,
     )
-    try:
-        ctx.secure_clob.get_bytes(update_path, params=update_params)
-    except RequestRejectedError as error:
-        if error.status != 404:
-            raise
+    ctx.secure_clob.get_bytes(update_path, params=update_params)
     fetch_path, fetch_params = _account_actions.build_balance_allowance_request(
         asset_type=asset_type,
         asset_id=asset_id,
