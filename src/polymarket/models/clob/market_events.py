@@ -57,8 +57,8 @@ def _lift_order_book_sequence(data: object) -> object:
     # Some feeds send their own top-level ``sequence`` counter; it is not the book position.
     if not isinstance(fields.get("sequence"), (dict, OrderBookSequence)):
         fields.pop("sequence", None)
-    epoch = fields.pop("publisher_epoch", None)
-    value = fields.pop("level_mutation_seq", None)
+    epoch = fields.pop("epoch", None)
+    value = fields.pop("seq", None)
     if epoch and value is not None:
         fields["sequence"] = {"epoch": epoch, "value": value}
     return fields

@@ -160,9 +160,7 @@ _EPOCH = "6f9619ff-8b86-4d01-b42d-00c04fc964ff"
 
 
 def test_book_and_price_change_events_expose_the_book_sequence() -> None:
-    book = parse_market_event(
-        {**_BOOK, "hash": "", "publisher_epoch": _EPOCH, "level_mutation_seq": "7"}
-    )
+    book = parse_market_event({**_BOOK, "hash": "", "epoch": _EPOCH, "seq": "7"})
     change = parse_market_event(
         {
             **_PRICE_CHANGE,
@@ -170,8 +168,8 @@ def test_book_and_price_change_events_expose_the_book_sequence() -> None:
                 {
                     **_PRICE_CHANGE["price_changes"][0],
                     "hash": "",
-                    "publisher_epoch": _EPOCH,
-                    "level_mutation_seq": "8",
+                    "epoch": _EPOCH,
+                    "seq": "8",
                 }
             ],
         }
@@ -226,8 +224,8 @@ def test_book_sequence_reads_the_rust_feed_shape() -> None:
             "engine_completed_at_ns": 1796200210185156489,
             "event_index": 0,
             "item_index": 0,
-            "level_mutation_seq": 4,
-            "publisher_epoch": _EPOCH,
+            "seq": 4,
+            "epoch": _EPOCH,
             "sequence": 8484659824,
         }
     )
@@ -250,8 +248,8 @@ def test_price_change_sequence_reads_a_json_integer() -> None:
             "price_changes": [
                 {
                     **_PRICE_CHANGE["price_changes"][0],
-                    "publisher_epoch": _EPOCH,
-                    "level_mutation_seq": 5,
+                    "epoch": _EPOCH,
+                    "seq": 5,
                 }
             ],
         }
@@ -262,7 +260,7 @@ def test_price_change_sequence_reads_a_json_integer() -> None:
 
 
 def test_book_sequence_is_none_when_the_epoch_is_empty() -> None:
-    book = parse_market_event({**_BOOK, "publisher_epoch": "", "level_mutation_seq": "0"})
+    book = parse_market_event({**_BOOK, "epoch": "", "seq": "0"})
 
     assert isinstance(book, MarketBookEvent)
     assert book.payload.sequence is None
