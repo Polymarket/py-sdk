@@ -1,6 +1,5 @@
 from datetime import datetime
 from decimal import Decimal
-from enum import StrEnum
 from typing import Annotated, Any, Literal, cast
 
 from pydantic import (
@@ -49,60 +48,6 @@ class OrderBookSequence(BaseModel):
 
     epoch: str
     value: int
-
-
-class OrderBookUpdateAction(StrEnum):
-    """How to handle an order book level update."""
-
-    APPLY = "apply"
-    """Apply the update to the local book."""
-    IGNORE = "ignore"
-    """The local book already reflects the update."""
-    RESYNC = "resync"
-    """Updates were missed. Stop applying updates and rebuild the local book from
-    the next book event, for example by subscribing to the market again."""
-
-
-def check_order_book_update(
-    current: OrderBookSequence | None, update: OrderBookSequence | None
-) -> OrderBookUpdateAction:
-    """Check a level update against the position of a local order book.
-
-    Track the position per asset: set it from each book event's ``sequence`` and
-    from each applied price change's ``sequence``. When either position is
-    unknown, the update is applied.
-
-    Keep the position unchanged on ``RESYNC``. Every later update for that asset
-    then also returns ``RESYNC``, until the next book event replaces the position.
-
-    Example::
-
-        positions: dict[str, OrderBookSequence | None] = {}
-
-        async for event in stream:
-            if isinstance(event, MarketBookEvent):
-                positions[event.payload.asset_id] = event.payload.sequence
-            elif isinstance(event, MarketPriceChangeEvent):
-                for change in event.payload.price_changes:
-                    action = check_order_book_update(
-                        positions.get(change.asset_id), change.sequence
-                    )
-                    if action is OrderBookUpdateAction.APPLY:
-                        positions[change.asset_id] = change.sequence
-                    elif action is OrderBookUpdateAction.RESYNC:
-                        # Keep the position. Wait for the next book event,
-                        # for example by subscribing to the market again.
-                        pass
-    """
-    if current is None or update is None:
-        return OrderBookUpdateAction.APPLY
-    if current.epoch != update.epoch:
-        return OrderBookUpdateAction.RESYNC
-    if update.value <= current.value:
-        return OrderBookUpdateAction.IGNORE
-    if update.value == current.value + 1:
-        return OrderBookUpdateAction.APPLY
-    return OrderBookUpdateAction.RESYNC
 
 
 def _lift_order_book_sequence(data: object) -> object:
@@ -525,8 +470,6 @@ __all__ = [
     "NewMarketEvent",
     "NewMarketPayload",
     "OrderBookSequence",
-    "OrderBookUpdateAction",
     "PriceChange",
-    "check_order_book_update",
     "parse_market_event",
 ]

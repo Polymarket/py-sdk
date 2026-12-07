@@ -19,9 +19,7 @@ from polymarket.models.clob.market_events import (
     NewMarketEvent,
     NewMarketPayload,
     OrderBookSequence,
-    OrderBookUpdateAction,
     PriceChange,
-    check_order_book_update,
 )
 from polymarket.models.clob.user_events import (
     KnownUserOrderStatus,
@@ -189,9 +187,7 @@ __all__ = [
     "PerpsTradesSpec",
     "PerpsWithdrawalEvent",
     "OrderBookSequence",
-    "OrderBookUpdateAction",
     "PriceChange",
-    "check_order_book_update",
     "PublicSubscription",
     "SecureSubscription",
     "SportsEvent",

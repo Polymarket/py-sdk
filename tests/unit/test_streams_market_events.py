@@ -19,9 +19,7 @@ from polymarket.models.clob.market_events import (
     MarketTickSizeChangeEvent,
     NewMarketEvent,
     OrderBookSequence,
-    OrderBookUpdateAction,
     PriceChange,
-    check_order_book_update,
     parse_market_event,
 )
 from polymarket.models.clob.order_book import OrderBook
@@ -268,39 +266,6 @@ def test_book_sequence_is_none_when_the_epoch_is_empty() -> None:
 
     assert isinstance(book, MarketBookEvent)
     assert book.payload.sequence is None
-
-
-def _at(value: int, epoch: str = "epoch-1") -> OrderBookSequence:
-    return OrderBookSequence(epoch=epoch, value=value)
-
-
-@pytest.mark.parametrize(
-    ("current", "update", "expected"),
-    [
-        (_at(5), _at(6), OrderBookUpdateAction.APPLY),
-        (_at(5), _at(5), OrderBookUpdateAction.IGNORE),
-        (_at(5), _at(3), OrderBookUpdateAction.IGNORE),
-        (_at(5), _at(7), OrderBookUpdateAction.RESYNC),
-        (_at(5), _at(6, "epoch-2"), OrderBookUpdateAction.RESYNC),
-        (None, _at(9), OrderBookUpdateAction.APPLY),
-        (_at(5), None, OrderBookUpdateAction.APPLY),
-    ],
-    ids=("next", "same", "older", "skipped", "new-epoch", "unknown-book", "unsequenced"),
-)
-def test_check_order_book_update(
-    current: OrderBookSequence | None,
-    update: OrderBookSequence | None,
-    expected: OrderBookUpdateAction,
-) -> None:
-    assert check_order_book_update(current, update) is expected
-
-
-def test_check_order_book_update_keeps_resyncing_until_the_next_snapshot() -> None:
-    position = _at(5)
-
-    assert check_order_book_update(position, _at(7)) is OrderBookUpdateAction.RESYNC
-    assert check_order_book_update(position, _at(8)) is OrderBookUpdateAction.RESYNC
-    assert check_order_book_update(_at(10), _at(11)) is OrderBookUpdateAction.APPLY
 
 
 def test_last_trade_price_event_parses() -> None:
