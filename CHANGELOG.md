@@ -1,5 +1,21 @@
 # Changelog
 
+## [0.22.0](https://github.com/Polymarket/py-sdk/compare/polymarket-client-v0.21.0...polymarket-client-v0.22.0) (2026-12-08)
+
+
+### Features
+
+* **client:** add order book sequence and canceled placement status ([8c38fe6](https://github.com/Polymarket/py-sdk/commit/8c38fe61101e6cf9704bf7f51bf6fbb53d61f2ff))
+
+
+### Bug Fixes
+
+* **client:** ignore a 404 from the auto-approval balance refresh ([91ebd19](https://github.com/Polymarket/py-sdk/commit/91ebd1971196bdfe35f5e9f4dde49ab4f5b186b6))
+* **client:** keep book events on malformed sequence fields ([3c4e0bd](https://github.com/Polymarket/py-sdk/commit/3c4e0bdb1169eb5dec1caac854162d5e8dbfec12))
+* **client:** make the order book hash optional ([395abbe](https://github.com/Polymarket/py-sdk/commit/395abbe3c98fa96b6611a79aa60fb3d2270c63e4))
+* **client:** read the book sequence from epoch and seq ([18bcc6f](https://github.com/Polymarket/py-sdk/commit/18bcc6fae813a9954b4e46ef1a75ee6ccbda803d))
+* **client:** reject orders canceled at placement with a canceled code ([9964d47](https://github.com/Polymarket/py-sdk/commit/9964d47e8b082abc647e6e7f2c022f5851536119))
+
 ## [0.21.0](https://github.com/Polymarket/py-sdk/compare/polymarket-client-v0.20.1...polymarket-client-v0.21.0) (2026-11-30)
 
 
