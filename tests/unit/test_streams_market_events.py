@@ -18,9 +18,11 @@ from polymarket.models.clob.market_events import (
     MarketResolvedEvent,
     MarketTickSizeChangeEvent,
     NewMarketEvent,
+    OrderBookSequence,
     PriceChange,
     parse_market_event,
 )
+from polymarket.models.clob.order_book import OrderBook
 
 _BOOK: dict[str, Any] = {
     "event_type": "book",
@@ -152,6 +154,133 @@ def test_price_change_event_parses_nested_changes() -> None:
     assert len(event.payload.price_changes) == 1
     assert event.payload.price_changes[0].token_id == "token-a"
     assert event.payload.price_changes[0].side == "BUY"
+
+
+_EPOCH = "6f9619ff-8b86-4d01-b42d-00c04fc964ff"
+
+
+def test_book_and_price_change_events_expose_the_book_sequence() -> None:
+    book = parse_market_event({**_BOOK, "hash": "", "epoch": _EPOCH, "seq": "7"})
+    change = parse_market_event(
+        {
+            **_PRICE_CHANGE,
+            "price_changes": [
+                {
+                    **_PRICE_CHANGE["price_changes"][0],
+                    "hash": "",
+                    "epoch": _EPOCH,
+                    "seq": "8",
+                }
+            ],
+        }
+    )
+
+    assert isinstance(book, MarketBookEvent)
+    assert isinstance(change, MarketPriceChangeEvent)
+    assert book.payload.sequence == OrderBookSequence(epoch=_EPOCH, value=7)
+    assert change.payload.price_changes[0].sequence == OrderBookSequence(epoch=_EPOCH, value=8)
+
+
+@pytest.mark.parametrize("wire_hash", ["", None, 7], ids=("empty", "null", "non-string"))
+def test_book_and_price_change_events_normalize_a_missing_hash_to_none(
+    wire_hash: object,
+) -> None:
+    book = parse_market_event({**_BOOK, "hash": wire_hash})
+    change = parse_market_event(
+        {
+            **_PRICE_CHANGE,
+            "price_changes": [{**_PRICE_CHANGE["price_changes"][0], "hash": wire_hash}],
+        }
+    )
+
+    assert isinstance(book, MarketBookEvent)
+    assert isinstance(change, MarketPriceChangeEvent)
+    assert book.payload.hash is None
+    assert change.payload.price_changes[0].hash is None
+
+
+def test_order_book_hash_is_optional() -> None:
+    wire: dict[str, Any] = {
+        "market": "0xmarket",
+        "asset_id": "1",
+        "bids": [],
+        "asks": [],
+        "min_order_size": "5",
+        "tick_size": "0.01",
+        "neg_risk": False,
+    }
+
+    assert OrderBook.model_validate(wire).hash is None
+    assert OrderBook.model_validate({**wire, "hash": ""}).hash is None
+    assert OrderBook.model_validate({**wire, "hash": "a" * 40}).hash == "a" * 40
+
+
+def test_book_sequence_reads_a_json_integer_and_ignores_the_frame_counter() -> None:
+    # A frame can carry its own top-level ``sequence`` counter; only ``epoch`` and
+    # ``seq`` give the book position.
+    book = parse_market_event(
+        {
+            **_BOOK,
+            "event_index": 0,
+            "item_index": 0,
+            "seq": 4,
+            "epoch": _EPOCH,
+            "sequence": 8484659824,
+        }
+    )
+
+    assert isinstance(book, MarketBookEvent)
+    assert book.payload.sequence == OrderBookSequence(epoch=_EPOCH, value=4)
+
+
+def test_book_sequence_ignores_a_feed_counter_without_epoch() -> None:
+    book = parse_market_event({**_BOOK, "sequence": 8484659824})
+
+    assert isinstance(book, MarketBookEvent)
+    assert book.payload.sequence is None
+
+
+def test_price_change_sequence_reads_a_json_integer() -> None:
+    change = parse_market_event(
+        {
+            **_PRICE_CHANGE,
+            "price_changes": [
+                {
+                    **_PRICE_CHANGE["price_changes"][0],
+                    "epoch": _EPOCH,
+                    "seq": 5,
+                }
+            ],
+        }
+    )
+
+    assert isinstance(change, MarketPriceChangeEvent)
+    assert change.payload.price_changes[0].sequence == OrderBookSequence(epoch=_EPOCH, value=5)
+
+
+def test_book_sequence_is_none_when_the_epoch_is_empty() -> None:
+    book = parse_market_event({**_BOOK, "epoch": "", "seq": "0"})
+
+    assert isinstance(book, MarketBookEvent)
+    assert book.payload.sequence is None
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"epoch": _EPOCH, "seq": ""},
+        {"epoch": _EPOCH, "seq": -1},
+        {"epoch": _EPOCH, "seq": 1.5},
+        {"epoch": _EPOCH, "seq": True},
+        {"epoch": 1, "seq": 1},
+    ],
+    ids=("empty-seq", "negative-seq", "fractional-seq", "boolean-seq", "numeric-epoch"),
+)
+def test_book_event_keeps_parsing_with_a_malformed_sequence(fields: dict[str, Any]) -> None:
+    book = parse_market_event({**_BOOK, **fields})
+
+    assert isinstance(book, MarketBookEvent)
+    assert book.payload.sequence is None
 
 
 def test_last_trade_price_event_parses() -> None:

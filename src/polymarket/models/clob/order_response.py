@@ -21,6 +21,7 @@ OrderResponseErrorCode: TypeAlias = Literal[
     "post_only_mode",
     "fok_not_filled",
     "fak_not_filled",
+    "canceled",
     "unknown",
 ]
 
@@ -129,8 +130,14 @@ def normalize_order_response(raw: RawOrderResponse) -> OrderResponse:
         )
     return RejectedOrder(
         code=_infer_error_code(raw),
-        message=raw.error_msg or "Unknown order failure",
+        message=raw.error_msg or _default_rejection_message(raw),
     )
+
+
+def _default_rejection_message(raw: RawOrderResponse) -> str:
+    if raw.status == "canceled":
+        return "Order canceled at placement"
+    return "Unknown order failure"
 
 
 def _is_accepted(raw: RawOrderResponse) -> bool:
@@ -150,6 +157,8 @@ def _infer_error_code(raw: RawOrderResponse) -> OrderResponseErrorCode:
         return mapped
     if "not enough balance / allowance" in raw.error_msg:
         return "not_enough_balance"
+    if raw.status == "canceled":
+        return "canceled"
     return "unknown"
 
 

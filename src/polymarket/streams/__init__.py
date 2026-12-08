@@ -18,6 +18,7 @@ from polymarket.models.clob.market_events import (
     MarketTickSizeChangePayload,
     NewMarketEvent,
     NewMarketPayload,
+    OrderBookSequence,
     PriceChange,
 )
 from polymarket.models.clob.user_events import (
@@ -160,6 +161,7 @@ __all__ = [
     "MarketTickSizeChangePayload",
     "NewMarketEvent",
     "NewMarketPayload",
+    "OrderBookSequence",
     "PerpsBalanceEvent",
     "PerpsBboEvent",
     "PerpsBboSpec",

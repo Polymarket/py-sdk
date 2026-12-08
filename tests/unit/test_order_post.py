@@ -157,6 +157,53 @@ def test_parse_order_response_rejects_non_string_amounts(amount: object) -> None
         parse_order_response(raw)
 
 
+def test_parse_order_response_maps_order_canceled_at_placement_to_canceled() -> None:
+    parsed = parse_order_response(
+        {
+            "errorMsg": "",
+            "makingAmount": "0",
+            "orderID": "ord-3",
+            "status": "canceled",
+            "success": True,
+            "takingAmount": "0",
+            "tradeIDs": [],
+        }
+    )
+
+    assert parsed == RejectedOrder(code="canceled", message="Order canceled at placement")
+
+
+def test_parse_order_response_keeps_venue_message_of_order_canceled_after_hold() -> None:
+    parsed = parse_order_response(
+        {
+            "errorMsg": "order was canceled while held",
+            "makingAmount": "0",
+            "orderID": "ord-4",
+            "status": "canceled",
+            "success": True,
+            "takingAmount": "0",
+        }
+    )
+
+    assert parsed == RejectedOrder(code="canceled", message="order was canceled while held")
+
+
+def test_parse_order_response_prefers_specific_code_over_canceled() -> None:
+    parsed = parse_order_response(
+        {
+            "errorMsg": "order couldn't be fully filled. FOK orders are fully filled or killed.",
+            "makingAmount": "0",
+            "orderID": "ord-5",
+            "status": "canceled",
+            "success": True,
+            "takingAmount": "0",
+        }
+    )
+
+    assert isinstance(parsed, RejectedOrder)
+    assert parsed.code == "fok_not_filled"
+
+
 def test_parse_order_response_recognizes_accepted_payload() -> None:
     raw = {
         "errorMsg": "",
