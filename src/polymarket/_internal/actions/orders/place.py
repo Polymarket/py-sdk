@@ -64,7 +64,7 @@ def post_order_with_allowance_recovery_sync(
 async def _post_order(client: AsyncSecureClient, signed_order: SignedOrder) -> OrderResponse:
     ctx = client._ctx  # pyright: ignore[reportPrivateUsage]
     path, payload = _post_actions.build_post_order_request(
-        signed_order, owner_api_key=trading_identity(ctx.session.claims)
+        signed_order, owner_api_key=trading_identity(ctx.session.identity)
     )
     return _post_actions.parse_order_response(await ctx.predictions.post_json(path, json=payload))
 
@@ -72,7 +72,7 @@ async def _post_order(client: AsyncSecureClient, signed_order: SignedOrder) -> O
 def _post_order_sync(client: SecureClient, signed_order: SignedOrder) -> OrderResponse:
     ctx = client._ctx  # pyright: ignore[reportPrivateUsage]
     path, payload = _post_actions.build_post_order_request(
-        signed_order, owner_api_key=trading_identity(ctx.session.claims)
+        signed_order, owner_api_key=trading_identity(ctx.session.identity)
     )
     return _post_actions.parse_order_response(ctx.predictions.post_json(path, json=payload))
 

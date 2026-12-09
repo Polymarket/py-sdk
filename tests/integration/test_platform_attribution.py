@@ -1,3 +1,4 @@
+# pyright: reportPrivateUsage=false
 """Application attribution with a Platform API Key against the live service.
 
 Side effects: the session tests open sessions for the Deposit Wallet signer, and
@@ -136,7 +137,7 @@ def test_platform_key_attributes_the_session_and_is_sent_only_to_establish_it(
         )
         claims = parse_access_token_claims(client.credentials.access_token)
         await client.list_open_orders().first_page()
-        await client.refresh_credentials()
+        await client._refresh_credentials()
         async with await client.end_authentication() as public:
             await public.list_tags(page_size=1).first_page()
         return claims.client_id
@@ -235,7 +236,7 @@ def test_sync_platform_key_attributes_the_session_and_is_sent_only_to_establish_
     )
     claims = parse_access_token_claims(client.credentials.access_token)
     client.list_open_orders().first_page()
-    client.refresh_credentials()
+    client._refresh_credentials()
     with client.end_authentication() as public:
         public.list_tags(page_size=1).first_page()
 

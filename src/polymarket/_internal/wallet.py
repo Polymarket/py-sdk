@@ -69,6 +69,18 @@ def signature_type_for(wallet_type: WalletType) -> int:
     return _SIGNATURE_TYPE_BY_WALLET[wallet_type]
 
 
+_WALLET_BY_SIGNATURE_TYPE: dict[int, WalletType] = {
+    signature_type: wallet_type for wallet_type, signature_type in _SIGNATURE_TYPE_BY_WALLET.items()
+}
+
+
+def stated_wallet_type(signature_type: object) -> WalletType | None:
+    """The wallet type a stated signature type names, or None for one this version does not know."""
+    if not isinstance(signature_type, int) or isinstance(signature_type, bool):
+        return None
+    return _WALLET_BY_SIGNATURE_TYPE.get(signature_type)
+
+
 def derive_proxy_wallet_address(signer: str, config: WalletDerivationConfig) -> str:
     bytecode = bytes.fromhex(
         _PROXY_BYTECODE_TEMPLATE.format(
@@ -152,9 +164,26 @@ def classify_wallet_type(*, signer: str, wallet: str, config: WalletDerivationCo
 
 
 def classify_account(
-    *, signer: str, wallet: str, config: WalletDerivationConfig
+    *,
+    signer: str,
+    wallet: str,
+    config: WalletDerivationConfig,
+    stated_wallet_type: WalletType | None = None,
 ) -> AccountClassification:
+    """Classify the account for a wallet.
+
+    A wallet type the server states wins over the local classification. A wallet
+    the signer derives is the signer's own; one it does not derive is held
+    through a session key when the server states a Deposit Wallet, and
+    otherwise belongs to the signer as the server states.
+    """
     wallet_type = try_classify_wallet_type(signer=signer, wallet=wallet, config=config)
+    if stated_wallet_type is not None:
+        session_key = wallet_type is None and stated_wallet_type == "DEPOSIT_WALLET"
+        return AccountClassification(
+            signer_type="SESSION_KEY" if session_key else "OWNER",
+            wallet_type=stated_wallet_type,
+        )
     if wallet_type is not None:
         return AccountClassification(signer_type="OWNER", wallet_type=wallet_type)
 
