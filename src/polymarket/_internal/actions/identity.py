@@ -296,7 +296,6 @@ def parse_issued_tokens(data: object) -> IssuedTokens:
     if (
         not _is_nonempty_str(access_token)
         or not _is_nonempty_str(refresh_token)
-        or payload.get("tokenType") != "Bearer"
         or not _is_positive_int(expires_in)
         or not (_is_int(refresh_expires_in) and cast(int, refresh_expires_in) >= 0)
     ):
@@ -313,11 +312,7 @@ def parse_access_token_grant(data: object) -> AccessTokenGrant:
     payload = _as_object(data, invalid)
     access_token = payload.get("accessToken")
     expires_in = payload.get("expiresIn")
-    if (
-        not _is_nonempty_str(access_token)
-        or payload.get("tokenType") != "Bearer"
-        or not _is_positive_int(expires_in)
-    ):
+    if not _is_nonempty_str(access_token) or not _is_positive_int(expires_in):
         raise invalid
     return AccessTokenGrant(access_token=cast(str, access_token), expires_in=cast(int, expires_in))
 
