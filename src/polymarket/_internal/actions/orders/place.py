@@ -154,8 +154,14 @@ async def _refresh_balance_allowance(client: AsyncSecureClient, signed_order: Si
         asset_id=asset_id,
         signature_type=signature_type,
     )
-    # The refresh is a side effect; its response body is not consumed.
-    await ctx.predictions.post(update_path, params=update_params)
+    # The refresh is a side effect; its response body is not consumed. It is
+    # best-effort: a host that does not offer it answers 404, and the order
+    # retry checks the balance and allowance again either way.
+    try:
+        await ctx.predictions.post(update_path, params=update_params)
+    except RequestRejectedError as error:
+        if error.status != 404:
+            raise
     fetch_path, fetch_params = _account_actions.build_balance_allowance_request(
         asset_type=asset_type,
         asset_id=asset_id,
@@ -175,7 +181,12 @@ def _refresh_balance_allowance_sync(client: SecureClient, signed_order: SignedOr
         asset_id=asset_id,
         signature_type=signature_type,
     )
-    ctx.predictions.post(update_path, params=update_params)
+    # Best-effort refresh, as in ``_refresh_balance_allowance``.
+    try:
+        ctx.predictions.post(update_path, params=update_params)
+    except RequestRejectedError as error:
+        if error.status != 404:
+            raise
     fetch_path, fetch_params = _account_actions.build_balance_allowance_request(
         asset_type=asset_type,
         asset_id=asset_id,
