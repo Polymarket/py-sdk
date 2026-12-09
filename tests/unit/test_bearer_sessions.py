@@ -37,7 +37,6 @@ def _issued(access_token: str, refresh_token: str = "refresh") -> dict[str, Any]
     return {
         "accessToken": access_token,
         "refreshToken": refresh_token,
-        "tokenType": "Bearer",
         "expiresIn": 900,
         "refreshExpiresIn": 604800,
     }
@@ -45,7 +44,7 @@ def _issued(access_token: str, refresh_token: str = "refresh") -> dict[str, Any]
 
 def _granted(access_token: str) -> dict[str, Any]:
     """Answer a wallet bind: a new access token without a refresh token."""
-    return {"accessToken": access_token, "tokenType": "Bearer", "expiresIn": 900}
+    return {"accessToken": access_token, "expiresIn": 900}
 
 
 def _challenge() -> dict[str, Any]:
