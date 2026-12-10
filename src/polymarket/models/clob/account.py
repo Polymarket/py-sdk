@@ -200,6 +200,14 @@ class ClobTrade(BaseModel):
     )
     maker_orders: tuple[MakerOrder, ...] = Field(validation_alias="maker_orders")
     matched_at: datetime = Field(validation_alias="match_time")
+    matched_at_micros: str | None = Field(
+        default=None,
+        validation_alias="match_time_micro",
+        description=(
+            "Match time in Unix epoch microseconds as a digit string, "
+            "or None for trades matched before microsecond match times were recorded."
+        ),
+    )
     updated_at: datetime = Field(validation_alias="last_update")
 
     @computed_field

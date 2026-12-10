@@ -178,6 +178,14 @@ class UserTradePayload(BaseModel):
     matched_at: datetime | None = Field(
         default=None, validation_alias=AliasChoices("match_time", "matchtime")
     )
+    matched_at_micros: str | None = Field(
+        default=None,
+        validation_alias="match_time_micro",
+        description=(
+            "Match time in Unix epoch microseconds as a digit string, "
+            "or None for trades matched before microsecond match times were recorded."
+        ),
+    )
     updated_at: datetime | None = Field(default=None, validation_alias="last_update")
     trade_owner: str | None = None
     maker_address: str | None = None
