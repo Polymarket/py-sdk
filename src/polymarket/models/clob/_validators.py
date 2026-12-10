@@ -2,6 +2,17 @@ from datetime import UTC, datetime
 from decimal import Decimal
 
 
+def parse_order_book_hash(value: object) -> str | None:
+    """Parse the optional legacy book hash.
+
+    A missing, empty or non-string hash parses as ``None``: the hash is legacy,
+    so it must never fail the book or event that carries it.
+    """
+    if isinstance(value, str) and value:
+        return value
+    return None
+
+
 def _coerce_decimalish(value: object) -> object:
     if value is None:
         return None
