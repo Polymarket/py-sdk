@@ -3,6 +3,8 @@
 Mirrors the TypeScript SDK directional integration suite. Both tests run only
 against an explicitly configured staging environment and the directional event
 in ``POLYMARKET_DCR_EVENT_ID``, which needs at least three buckets.
+``test_plan_directional_return_and_split_live`` only requests plans and changes
+nothing.
 
 Metered side effects:
 - ``test_directional_pair_round_trip_live`` splits 1.000000 pUSD into two
@@ -79,7 +81,7 @@ async def test_plan_directional_return_and_split_live(
     assert plan.wallet.lower() == str(deposit_wallet_client.wallet).lower()
     assert len(plan.router_calls) == plan.operation_count
 
-    split = await deposit_wallet_client.plan_split(max_spend=1, event_id=event_id)
+    split = await deposit_wallet_client.plan_directional_split(max_spend=1, event_id=event_id)
     assert split.scope == CollateralReturnScope.DIRECTIONAL_SPLIT
     assert len(split.router_calls) == split.operation_count
     assert 0 <= split.required_pusd_input <= 1
@@ -129,14 +131,18 @@ async def test_directional_pair_round_trip_live(
 
     # Execute a server-planned split: the event's only splittable range is the
     # pair just merged, so the plan rebuilds it from pUSD and bucket YES.
-    plan = await client.plan_split(max_spend=1, event_id=event_id)
+    plan = await client.plan_directional_split(max_spend=1, condition_id=low)
     assert plan.router_calls
-    await (await client.execute_collateral_return_plan(plan=plan)).wait()
+    await (await client.execute_plan(plan=plan)).wait()
     assert await _balances(client, ids) == [_AMOUNT] * 4
     await (await client.merge_directional(above_position_id=above, below_position_id=below)).wait()
     assert await _balances(client, ids) == [0, _AMOUNT, _AMOUNT, 0]
 
-    await (await client.split_directional(above_position_id=above, below_position_id=below)).wait()
+    await (
+        await client.split_directional(
+            above_position_id=above, below_position_id=below, amount=_AMOUNT
+        )
+    ).wait()
     assert await _balances(client, ids) == [_AMOUNT] * 4
 
     await (await client.merge_positions(condition_id=low, amount=_AMOUNT)).wait()

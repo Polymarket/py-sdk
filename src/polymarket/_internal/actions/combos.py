@@ -9,6 +9,7 @@ import httpx
 
 from polymarket._internal.actions.orders._numeric import coerce_positive_decimal
 from polymarket._internal.actions.relayer.calls import TransactionCall
+from polymarket._internal.actions.relayer.directional import require_split_signer
 from polymarket._internal.actions.relayer.gasless import (
     build_signed_deposit_wallet_payload,
     build_signed_deposit_wallet_payload_sync,
@@ -19,7 +20,11 @@ from polymarket._internal.actions.relayer.gasless import (
 )
 from polymarket._internal.actions.relayer.submit import onchain_nonce_from_submit_error
 from polymarket._internal.context import AsyncSecureClientContext, SyncSecureClientContext
-from polymarket._internal.directional import normalize_directional_event_id
+from polymarket._internal.directional import (
+    directional_event_id_of,
+    normalize_directional_condition_id,
+    normalize_directional_event_id,
+)
 from polymarket._internal.wallet import WalletType
 from polymarket.errors import RequestRejectedError, UnexpectedResponseError, UserInputError
 from polymarket.models.clob.relayer import RelayerExecuteResponse
@@ -28,6 +33,7 @@ from polymarket.models.collateral_return import (
     CollateralReturnScope,
     DirectionalCollateralReturnPlanResponse,
 )
+from polymarket.models.types import DirectionalEventId
 from polymarket.transactions import GaslessTransactionHandle, SyncGaslessTransactionHandle
 from polymarket.types import EvmAddress
 
@@ -77,13 +83,25 @@ def build_directional_plan_request(
     return body
 
 
+_MAX_SPEND_LIMIT = Decimal(1_000_000_000)
+
+
 def _parse_max_spend(max_spend: object) -> Decimal:
-    value = coerce_positive_decimal("max_spend", max_spend).quantize(
-        Decimal("0.000001"), rounding=ROUND_DOWN
-    )
+    value = coerce_positive_decimal("max_spend", max_spend)
+    if value > _MAX_SPEND_LIMIT:
+        raise UserInputError(f"max_spend must be at most {_MAX_SPEND_LIMIT}")
+    value = value.quantize(Decimal("0.000001"), rounding=ROUND_DOWN)
     if value <= 0:
         raise UserInputError("max_spend must be at least 0.000001")
     return value
+
+
+def _parse_split_event(condition_id: str | None, event_id: str | None) -> DirectionalEventId | None:
+    if condition_id is not None and event_id is not None:
+        raise UserInputError("Provide at most one of condition_id or event_id")
+    if condition_id is not None:
+        return directional_event_id_of(normalize_directional_condition_id(condition_id))
+    return None if event_id is None else normalize_directional_event_id(event_id)
 
 
 def _parse_directional_plan(
@@ -121,16 +139,17 @@ def plan_directional_collateral_return_sync(
     return _parse_directional_plan(data, scope)
 
 
-def _build_split_plan_request(
+def _build_directional_split_plan_request(
     ctx: AsyncSecureClientContext | SyncSecureClientContext,
     *,
     max_spend: object,
+    condition_id: str | None,
     event_id: str | None,
 ) -> dict[str, object]:
     budget = _parse_max_spend(max_spend)
-    event = None if event_id is None else normalize_directional_event_id(event_id)
+    event = _parse_split_event(condition_id, event_id)
     _require_supported_wallet_type(ctx.wallet_type)
-    _require_split_signer(ctx)
+    require_split_signer(ctx)
     return build_directional_plan_request(
         wallet=str(ctx.wallet),
         scope=CollateralReturnScope.DIRECTIONAL_SPLIT,
@@ -139,18 +158,30 @@ def _build_split_plan_request(
     )
 
 
-async def plan_split(
-    ctx: AsyncSecureClientContext, *, max_spend: object, event_id: str | None = None
+async def plan_directional_split(
+    ctx: AsyncSecureClientContext,
+    *,
+    max_spend: object,
+    condition_id: str | None = None,
+    event_id: str | None = None,
 ) -> DirectionalCollateralReturnPlanResponse:
-    body = _build_split_plan_request(ctx, max_spend=max_spend, event_id=event_id)
+    body = _build_directional_split_plan_request(
+        ctx, max_spend=max_spend, condition_id=condition_id, event_id=event_id
+    )
     data = await ctx.combos.post_json(_PLAN_PATH, json=body, timeout=_REQUEST_TIMEOUT)
     return _parse_directional_plan(data, CollateralReturnScope.DIRECTIONAL_SPLIT)
 
 
-def plan_split_sync(
-    ctx: SyncSecureClientContext, *, max_spend: object, event_id: str | None = None
+def plan_directional_split_sync(
+    ctx: SyncSecureClientContext,
+    *,
+    max_spend: object,
+    condition_id: str | None = None,
+    event_id: str | None = None,
 ) -> DirectionalCollateralReturnPlanResponse:
-    body = _build_split_plan_request(ctx, max_spend=max_spend, event_id=event_id)
+    body = _build_directional_split_plan_request(
+        ctx, max_spend=max_spend, condition_id=condition_id, event_id=event_id
+    )
     data = ctx.combos.post_json(_PLAN_PATH, json=body, timeout=_REQUEST_TIMEOUT)
     return _parse_directional_plan(data, CollateralReturnScope.DIRECTIONAL_SPLIT)
 
@@ -203,7 +234,7 @@ def _prepare_submission(
             "Every directional plan call must target the configured Router"
         )
     if plan.scope == CollateralReturnScope.DIRECTIONAL_SPLIT:
-        _require_split_signer(ctx)
+        require_split_signer(ctx)
     safe_multisend = None
     if ctx.wallet_type == "GNOSIS_SAFE":
         safe_multisend = ctx.environment_config.safe_multisend_call_only
@@ -218,12 +249,6 @@ def _prepare_submission(
         calls=[TransactionCall(to=call.to, data=call.data, value=0) for call in plan.router_calls],
         safe_multisend=safe_multisend,
     )
-
-
-def _require_split_signer(ctx: AsyncSecureClientContext | SyncSecureClientContext) -> None:
-    # Session keys cannot spend pUSD, which every split consumes.
-    if ctx.signer_type == "SESSION_KEY":
-        raise UserInputError("Directional splits require an owner signer")
 
 
 def build_collateral_return_submit_request(
@@ -343,6 +368,6 @@ __all__ = [
     "plan_collateral_return_sync",
     "plan_directional_collateral_return",
     "plan_directional_collateral_return_sync",
-    "plan_split",
-    "plan_split_sync",
+    "plan_directional_split",
+    "plan_directional_split_sync",
 ]

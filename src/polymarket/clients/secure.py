@@ -3296,7 +3296,8 @@ class SecureClient:
         """Execute a collateral return plan.
 
         The plan executes exactly as returned by :meth:`plan_collateral_return`,
-        :meth:`plan_directional_collateral_return` or :meth:`plan_split`; nothing
+        :meth:`plan_directional_collateral_return` or
+        :meth:`plan_directional_split`; nothing
         is recomputed client-side. A directional plan's calls are signed as one
         wallet transaction.
         No approval transactions are submitted implicitly.
@@ -3321,54 +3322,74 @@ class SecureClient:
         """
         return _combos_actions.execute_collateral_return_plan_sync(self._ctx, plan=plan)
 
+    def execute_plan(
+        self, *, plan: CollateralReturnPlanResponse | DirectionalCollateralReturnPlanResponse
+    ) -> SyncGaslessTransactionHandle:
+        """Execute a plan. Alias of :meth:`execute_collateral_return_plan`.
+
+        Accepts collateral return, directional collateral return and directional
+        split plans, and signs the plan's calls as one wallet transaction.
+        """
+        return _combos_actions.execute_collateral_return_plan_sync(self._ctx, plan=plan)
+
     def plan_directional_collateral_return(self) -> DirectionalCollateralReturnPlanResponse:
         """Plan a collateral return from the authenticated wallet's directional positions.
 
         Inspect ``operations``, ``net_pusd_out`` and ``position_summary``, then
-        execute the plan with :meth:`execute_collateral_return_plan`. A plan
+        execute the plan with :meth:`execute_plan`. A plan
         without ``router_calls`` has nothing to execute. When ``truncated`` is
         True, execute and confirm the plan before requesting the next one.
         """
         return _combos_actions.plan_directional_collateral_return_sync(self._ctx)
 
-    def plan_split(
+    def plan_directional_split(
         self,
         *,
         max_spend: Decimal | int | float | str,
+        condition_id: str | None = None,
         event_id: str | None = None,
     ) -> DirectionalCollateralReturnPlanResponse:
         """Plan directional splits that rebuild threshold positions.
 
         The plan spends up to ``max_spend`` pUSD, together with bucket YES
-        positions. Pass a protocol ``event_id`` to limit it to one directional
-        event. Requires an owner signer. Execute the plan with
-        :meth:`execute_collateral_return_plan`; after a truncated plan confirms,
-        plan again with the remaining budget.
+        positions. Requires an owner signer. Execute the plan with
+        :meth:`execute_plan`; after a truncated plan confirms, plan again with
+        the remaining budget.
+
+        Args:
+            max_spend: Maximum pUSD to spend. Digits past the sixth decimal are
+                dropped.
+            condition_id: Condition ID of any market in a directional event.
+                Limits the plan to the event containing that condition.
+            event_id: Event ID from a directional plan operation or activity
+                row. Limits the plan to that event. Pass at most one of
+                ``condition_id`` and ``event_id``.
         """
-        return _combos_actions.plan_split_sync(self._ctx, max_spend=max_spend, event_id=event_id)
+        return _combos_actions.plan_directional_split_sync(
+            self._ctx, max_spend=max_spend, condition_id=condition_id, event_id=event_id
+        )
 
     def split_directional(
         self,
         *,
         above_position_id: str,
         below_position_id: str,
-        amount: int | Literal["max"] = "max",
+        amount: int,
         metadata: str | None = None,
     ) -> SyncTransactionHandle:
         """Split pUSD and middle-bucket YES positions into a threshold pair.
 
         Produces ABOVE at the lower line and BELOW at the higher line of one
         directional event, consuming pUSD and the YES position of every bucket
-        between the two lines.
+        between the two lines. Requires an owner signer.
 
         Args:
-            amount: Pairs to split in six-decimal base units. The default
-                ``"max"`` splits the most the wallet's balances allow.
+            amount: Pairs to split in six-decimal base units.
 
         Returns:
             A transaction handle. Call ``wait()`` to wait for a terminal outcome.
         """
-        pair = _directional_actions.parse_directional_pair(
+        pair = _directional_actions.parse_split_directional_pair(
             above_position_id=above_position_id,
             below_position_id=below_position_id,
             amount=amount,
@@ -3398,7 +3419,7 @@ class SecureClient:
         Returns:
             A transaction handle. Call ``wait()`` to wait for a terminal outcome.
         """
-        pair = _directional_actions.parse_directional_pair(
+        pair = _directional_actions.parse_merge_directional_pair(
             above_position_id=above_position_id,
             below_position_id=below_position_id,
             amount=amount,

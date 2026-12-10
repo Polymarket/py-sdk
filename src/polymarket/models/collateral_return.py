@@ -195,7 +195,7 @@ class DirectionalCollateralReturnPlanResponse(BaseModel):
     """An executable directional plan with ordered calls.
 
     Review ``operations``, ``net_pusd_out`` and ``position_summary`` before
-    executing it with ``execute_collateral_return_plan``, which signs every call
+    executing it with ``execute_plan``, which signs every call
     in ``router_calls`` as one wallet transaction. A plan without calls has
     nothing to execute. When ``truncated`` is True, execute the plan and wait
     for it to confirm before requesting the next one.

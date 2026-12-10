@@ -54,6 +54,11 @@ def normalize_directional_condition_id(condition_id: str) -> ConditionId:
     return ConditionId(normalized)
 
 
+def directional_event_id_of(condition_id: ConditionId) -> DirectionalEventId:
+    """Return the event containing a normalized bytes31 directional condition."""
+    return DirectionalEventId(condition_id[:60])
+
+
 def is_directional_condition_id(condition_id: str) -> bool:
     try:
         normalize_directional_condition_id(condition_id)
@@ -82,7 +87,7 @@ def parse_threshold_position(position_id: str, *, outcome_index: int) -> Thresho
     if not descriptor & _THRESHOLD_FLAG:
         raise UserInputError(f"Expected a decimal {side} threshold position ID")
     return ThresholdPosition(
-        event_id=DirectionalEventId(condition_id[:60]),
+        event_id=directional_event_id_of(condition_id),
         line=descriptor & _THRESHOLD_INDEX_MASK,
         position_id=PositionId(position_id),
     )

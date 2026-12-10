@@ -6,7 +6,7 @@ from typing import Any, Literal, Self, cast
 
 from pydantic import Field, computed_field, field_validator, model_validator
 
-from polymarket.errors import UnexpectedResponseError
+from polymarket.errors import UnexpectedResponseError, UserInputError
 from polymarket.models.base import BaseModel
 from polymarket.models.data.common import (
     ActivityType,
@@ -313,10 +313,16 @@ class _DirectionalActivity(_KnownActivityBase):
     @field_validator("event_id", mode="before")
     @classmethod
     def _parse_event_id(cls, value: object) -> DirectionalEventId | None:
-        # Event-level rows key ``condition_id`` on the 29-byte event ID.
-        if isinstance(value, str) and len(value) == 60:
-            return DirectionalEventId(value.lower())
-        return None
+        # Event-level rows key ``condition_id`` on the 29-byte event ID. An
+        # unrecognized value drops ``event_id`` instead of failing the page.
+        from polymarket._internal.directional import normalize_directional_event_id
+
+        if not isinstance(value, str) or len(value) != 60:
+            return None
+        try:
+            return normalize_directional_event_id(value)
+        except UserInputError:
+            return None
 
     @field_validator("amount", mode="before")
     @classmethod

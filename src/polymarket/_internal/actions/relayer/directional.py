@@ -2,7 +2,7 @@
 
 from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import Literal
+from typing import Literal, TypeGuard
 
 from polymarket._internal.actions.relayer.calls import (
     MAX_UINT256,
@@ -44,8 +44,14 @@ class DirectionalPair:
         ]
 
 
-def parse_directional_pair(
-    *, above_position_id: str, below_position_id: str, amount: object
+def require_split_signer(ctx: AsyncSecureClientContext | SyncSecureClientContext) -> None:
+    """Reject session keys, which cannot spend the pUSD every split consumes."""
+    if ctx.signer_type == "SESSION_KEY":
+        raise UserInputError("Directional splits require an owner signer")
+
+
+def _parse_threshold_pair(
+    above_position_id: str, below_position_id: str, amount: int | Literal["max"]
 ) -> DirectionalPair:
     above = parse_threshold_position(above_position_id, outcome_index=0)
     below = parse_threshold_position(below_position_id, outcome_index=1)
@@ -53,21 +59,38 @@ def parse_directional_pair(
         raise UserInputError(
             "Expected BELOW on a higher line than ABOVE in the same directional event"
         )
-    requested: int | Literal["max"]
-    if amount == "max":
-        requested = "max"
-    elif isinstance(amount, int) and not isinstance(amount, bool) and 0 < amount <= MAX_UINT256:
-        requested = amount
-    else:
-        raise UserInputError("amount must be a positive int in six-decimal base units or 'max'")
     return DirectionalPair(
         event_id=above.event_id,
         low_line=above.line,
         high_line=below.line,
         above_position_id=above.position_id,
         below_position_id=below.position_id,
-        amount=requested,
+        amount=amount,
     )
+
+
+def _is_pair_amount(amount: object) -> TypeGuard[int]:
+    return isinstance(amount, int) and not isinstance(amount, bool) and 0 < amount <= MAX_UINT256
+
+
+def parse_split_directional_pair(
+    *, above_position_id: str, below_position_id: str, amount: object
+) -> DirectionalPair:
+    """Parse a split request, which requires an explicit amount."""
+    if not _is_pair_amount(amount):
+        raise UserInputError("amount must be a positive int in six-decimal base units")
+    return _parse_threshold_pair(above_position_id, below_position_id, amount)
+
+
+def parse_merge_directional_pair(
+    *, above_position_id: str, below_position_id: str, amount: object
+) -> DirectionalPair:
+    """Parse a merge request, whose amount may be ``"max"``."""
+    if amount == "max":
+        return _parse_threshold_pair(above_position_id, below_position_id, "max")
+    if not _is_pair_amount(amount):
+        raise UserInputError("amount must be a positive int in six-decimal base units or 'max'")
+    return _parse_threshold_pair(above_position_id, below_position_id, amount)
 
 
 def resolve_directional_amount(
@@ -173,6 +196,7 @@ def _merge_call(
 async def build_split_directional_call(
     ctx: AsyncSecureClientContext, pair: DirectionalPair
 ) -> TransactionCall:
+    require_split_signer(ctx)
     collateral_call = _collateral_balance_call(ctx)
     collateral = decode_erc20_balance_of_result(
         await ctx.rpc.eth_call(to=collateral_call.to, data=collateral_call.data)
@@ -185,6 +209,7 @@ async def build_split_directional_call(
 def build_split_directional_call_sync(
     ctx: SyncSecureClientContext, pair: DirectionalPair
 ) -> TransactionCall:
+    require_split_signer(ctx)
     collateral_call = _collateral_balance_call(ctx)
     collateral = decode_erc20_balance_of_result(
         ctx.rpc.eth_call(to=collateral_call.to, data=collateral_call.data)
@@ -216,5 +241,7 @@ __all__ = [
     "build_merge_directional_call_sync",
     "build_split_directional_call",
     "build_split_directional_call_sync",
-    "parse_directional_pair",
+    "parse_merge_directional_pair",
+    "parse_split_directional_pair",
+    "require_split_signer",
 ]
