@@ -111,6 +111,7 @@ from polymarket._internal.actions.relayer.gasless import (
 )
 from polymarket._internal.actions.relayer.positions import (
     MarketPositionContext,
+    build_directional_position_context,
     canonicalize_combo_legs,
     decode_combo_outcome_position_id,
     derive_combo_outcome_position_ids,
@@ -118,10 +119,13 @@ from polymarket._internal.actions.relayer.positions import (
     normalize_batch_merge_position_request,
     normalize_market_position_context,
     parse_market_id,
-    resolve_directional_condition_position_context,
     resolve_merge_amount_from_balances,
 )
 from polymarket._internal.context import AsyncSecureClientContext
+from polymarket._internal.directional import (
+    is_directional_condition_id,
+    normalize_directional_condition_id,
+)
 from polymarket._internal.dispatch import (
     async_dispatch,
     async_paginate_keyset,
@@ -210,9 +214,7 @@ from polymarket.models.clob.rewards import (
 from polymarket.models.clob.user_events import UserEvent
 from polymarket.models.collateral_return import (
     CollateralReturnPlanResponse,
-    CollateralReturnScope,
     DirectionalCollateralReturnPlanResponse,
-    DirectionalSplitPlanResponse,
 )
 from polymarket.models.data import (
     Activity,
@@ -251,7 +253,6 @@ from polymarket.models.data import (
     UserStats,
     UserVolume,
 )
-from polymarket.models.directional import ThresholdSideInput
 from polymarket.models.perps import (
     PerpsBook,
     PerpsBookDepth,
@@ -3477,235 +3478,139 @@ class AsyncSecureClient:
         )
         return await self._dispatch_calls(calls, metadata=resolved_metadata)
 
-    async def merge_directional(
-        self,
-        position_id_a: str,
-        position_id_b: str,
-        amount: int | Literal["max"] = "max",
-        *,
-        metadata: str | None = None,
-    ) -> TransactionHandle:
-        """Merge an ABOVE position and a higher BELOW position from one event.
-
-        Return pUSD and retain YES shares in the buckets between both thresholds.
-        Pass the two IDs in either order. Amounts use six-decimal base units.
-        The default ``"max"`` uses the latest available balances.
-
-        Returns:
-            A transaction handle. Call ``wait()`` to confirm execution.
-        """
-        call = await _directional_actions.build_merge_directional_call(
-            self._ctx, position_id_a, position_id_b, amount
-        )
-        return await self._dispatch_single_call(
-            call, metadata=metadata if metadata is not None else "Merge directional pair"
-        )
-
-    async def split_directional(
-        self,
-        position_id_a: str,
-        position_id_b: str,
-        amount: int | Literal["max"] = "max",
-        *,
-        metadata: str | None = None,
-    ) -> TransactionHandle:
-        """Restore two threshold positions from pUSD and middle-bucket YES shares.
-
-        Pass ABOVE on the lower line and BELOW on the higher line of the same event.
-        Pass the two IDs in either order. Amounts use six-decimal base units.
-        The default ``"max"`` uses the latest available balances.
-
-        Returns:
-            A transaction handle. Call ``wait()`` to confirm execution.
-        """
-        call = await _directional_actions.build_split_directional_call(
-            self._ctx, position_id_a, position_id_b, amount
-        )
-        return await self._dispatch_single_call(
-            call, metadata=metadata if metadata is not None else "Split directional pair"
-        )
-
-    async def split_event_positions(
-        self, *, event_id: str, amount: int, metadata: str | None = None
-    ) -> TransactionHandle:
-        """Split pUSD into every bucket YES position for a directional event, including Void.
-
-        Provide the protocol event ID and a positive amount in six-decimal base units.
-        """
-        call = _directional_actions.build_split_event_positions_call(
-            self._ctx, event_id=event_id, amount=amount
-        )
-        return await self._dispatch_single_call(
-            call, metadata=metadata if metadata is not None else "Split directional event positions"
-        )
-
-    async def merge_event_positions(
-        self,
-        *,
-        event_id: str,
-        amount: int | Literal["max"] = "max",
-        metadata: str | None = None,
-    ) -> TransactionHandle:
-        """Merge a full set of directional bucket YES positions, including Void, into pUSD.
-
-        Amounts use six-decimal base units. The default ``"max"`` uses the
-        smallest balance across the complete set.
-        """
-        call = await _directional_actions.build_merge_event_positions_call(
-            self._ctx, event_id=event_id, amount=amount
-        )
-        return await self._dispatch_single_call(
-            call, metadata=metadata if metadata is not None else "Merge directional event positions"
-        )
-
-    async def convert_position(
-        self,
-        *,
-        position_id: str,
-        amount: int | Literal["max"] = "max",
-        metadata: str | None = None,
-    ) -> TransactionHandle:
-        """Convert a directional bucket NO position into the other buckets' YES positions.
-
-        The input can be a real bucket NO or Void NO. Amounts use six-decimal
-        base units. The default ``"max"`` uses the full position balance.
-        """
-        call = await _directional_actions.build_convert_position_call(
-            self._ctx, position_id=position_id, amount=amount
-        )
-        return await self._dispatch_single_call(
-            call, metadata=metadata if metadata is not None else "Convert directional bucket"
-        )
-
-    async def compose_threshold(
-        self,
-        *,
-        event_id: str,
-        line: int,
-        side: ThresholdSideInput,
-        amount: int | Literal["max"],
-        metadata: str | None = None,
-    ) -> TransactionHandle:
-        """Compose a threshold position from its directional bucket YES shares.
-
-        Provide the protocol event ID, the threshold line index, and its side.
-        Amounts use six-decimal base units. Pass ``"max"`` to use the available balance.
-        """
-        call = await _directional_actions.build_compose_threshold_call(
-            self._ctx, event_id=event_id, line=line, side=side, amount=amount
-        )
-        return await self._dispatch_single_call(
-            call, metadata=metadata if metadata is not None else "Compose directional threshold"
-        )
-
-    async def decompose_threshold(
-        self,
-        *,
-        event_id: str,
-        line: int,
-        side: ThresholdSideInput,
-        amount: int | Literal["max"],
-        metadata: str | None = None,
-    ) -> TransactionHandle:
-        """Decompose a threshold position into its directional bucket YES shares.
-
-        Provide the protocol event ID, the threshold line index, and its side.
-        Amounts use six-decimal base units. Pass ``"max"`` to use the available balance.
-        """
-        call = await _directional_actions.build_decompose_threshold_call(
-            self._ctx, event_id=event_id, line=line, side=side, amount=amount
-        )
-        return await self._dispatch_single_call(
-            call, metadata=metadata if metadata is not None else "Decompose directional threshold"
-        )
-
-    @overload
-    async def plan_collateral_return(
-        self, *, scope: Literal["combos"] | None = None
-    ) -> CollateralReturnPlanResponse: ...
-    @overload
-    async def plan_collateral_return(
-        self, *, scope: Literal["directional"]
-    ) -> DirectionalCollateralReturnPlanResponse: ...
-    @overload
-    async def plan_collateral_return(
-        self,
-        *,
-        scope: Literal["directional_split"],
-        max_pusd_input: Decimal,
-        event_id: str | None = None,
-    ) -> DirectionalSplitPlanResponse: ...
-    async def plan_collateral_return(
-        self,
-        *,
-        scope: CollateralReturnScope | None = None,
-        max_pusd_input: Decimal | None = None,
-        event_id: str | None = None,
-    ) -> (
-        CollateralReturnPlanResponse
-        | DirectionalCollateralReturnPlanResponse
-        | DirectionalSplitPlanResponse
-    ):
+    async def plan_collateral_return(self) -> CollateralReturnPlanResponse:
         """Plan a collateral return for the authenticated wallet.
 
-        Omit the scope to plan Combo return. Use ``scope="directional"``
-        to return collateral from directional positions. Review the projected
-        collateral and position changes before executing the plan.
-        Use :meth:`plan_split` to rebuild threshold positions within a pUSD budget.
+        Builds an executable plan that unwinds redundant position value and
+        returns it to the wallet as collateral. Planning can take several
+        minutes for wallets with many positions. Inspect the plan — notably
+        ``net_pusd_out`` and ``position_summary`` — before executing it
+        with :meth:`execute_collateral_return_plan`.
 
-        When ``truncated`` is true, execute and confirm this batch before requesting
-        a fresh plan for the remainder.
+        Returns:
+            The collateral return plan. When ``truncated`` is True the plan
+            covers only the first executable chunk; execute it, then request
+            a fresh plan for the remainder.
         """
-        return await _combos_actions.plan_collateral_return(
-            self._ctx, scope=scope, max_pusd_input=max_pusd_input, event_id=event_id
-        )
+        return await _combos_actions.plan_collateral_return(self._ctx)
 
     async def execute_collateral_return_plan(
-        self,
-        *,
-        plan: CollateralReturnPlanResponse
-        | DirectionalCollateralReturnPlanResponse
-        | DirectionalSplitPlanResponse,
+        self, *, plan: CollateralReturnPlanResponse | DirectionalCollateralReturnPlanResponse
     ) -> GaslessTransactionHandle:
-        """Sign and execute the exact calls carried by a collateral return plan.
+        """Execute a collateral return plan.
 
-        Directional plans execute their ordered calls as one wallet transaction.
-        Set up the required trading approvals before execution. Call ``wait()``
-        on the returned handle before planning again.
+        The plan executes exactly as returned by :meth:`plan_collateral_return`,
+        :meth:`plan_directional_collateral_return` or :meth:`plan_split`; nothing
+        is recomputed client-side. A directional plan's calls are signed as one
+        wallet transaction.
+        No approval transactions are submitted implicitly.
+
+        Example::
+
+            plan = await client.plan_collateral_return()
+            while plan.net_pusd_out > 0:
+                handle = await client.execute_collateral_return_plan(plan=plan)
+                await handle.wait()
+                if not plan.truncated:
+                    break
+                plan = await client.plan_collateral_return()
+
+        Returns:
+            A transaction handle. Await ``wait()`` to wait for a terminal outcome.
 
         Raises:
-            RequestRejectedError: With status 409 if the input state has changed.
-                Request and inspect a fresh plan before signing again.
+            RequestRejectedError: With ``status`` 409 if the plan no longer
+                matches current wallet state; request a fresh plan and
+                execute that instead.
         """
         return await _combos_actions.execute_collateral_return_plan(self._ctx, plan=plan)
+
+    async def plan_directional_collateral_return(self) -> DirectionalCollateralReturnPlanResponse:
+        """Plan a collateral return from the authenticated wallet's directional positions.
+
+        Inspect ``operations``, ``net_pusd_out`` and ``position_summary``, then
+        execute the plan with :meth:`execute_collateral_return_plan`. A plan
+        without ``router_calls`` has nothing to execute. When ``truncated`` is
+        True, execute and confirm the plan before requesting the next one.
+        """
+        return await _combos_actions.plan_directional_collateral_return(self._ctx)
 
     async def plan_split(
         self,
         *,
-        max_pusd_input: Decimal,
+        max_spend: Decimal | int | float | str,
         event_id: str | None = None,
-        scope: Literal["directional_split"] = "directional_split",
-    ) -> DirectionalSplitPlanResponse:
+    ) -> DirectionalCollateralReturnPlanResponse:
         """Plan directional splits that rebuild threshold positions.
 
-        Set a positive pUSD budget as a ``Decimal`` with at most six fractional
-        digits. Pass a protocol event ID to limit the plan to one event.
-        Inspect ``required_pusd_input`` and ``position_summary`` before execution.
-        An empty plan has no calls to execute.
+        The plan spends up to ``max_spend`` pUSD, together with bucket YES
+        positions. Pass a protocol ``event_id`` to limit it to one directional
+        event. Requires an owner signer. Execute the plan with
+        :meth:`execute_collateral_return_plan`; after a truncated plan confirms,
+        plan again with the remaining budget.
         """
-        return await _combos_actions.plan_split(
-            self._ctx, max_pusd_input=max_pusd_input, event_id=event_id, scope=scope
+        return await _combos_actions.plan_split(self._ctx, max_spend=max_spend, event_id=event_id)
+
+    async def split_directional(
+        self,
+        *,
+        above_position_id: str,
+        below_position_id: str,
+        amount: int | Literal["max"] = "max",
+        metadata: str | None = None,
+    ) -> TransactionHandle:
+        """Split pUSD and middle-bucket YES positions into a threshold pair.
+
+        Produces ABOVE at the lower line and BELOW at the higher line of one
+        directional event, consuming pUSD and the YES position of every bucket
+        between the two lines.
+
+        Args:
+            amount: Pairs to split in six-decimal base units. The default
+                ``"max"`` splits the most the wallet's balances allow.
+
+        Returns:
+            A transaction handle. Call ``wait()`` to wait for a terminal outcome.
+        """
+        pair = _directional_actions.parse_directional_pair(
+            above_position_id=above_position_id,
+            below_position_id=below_position_id,
+            amount=amount,
+        )
+        call = await _directional_actions.build_split_directional_call(self._ctx, pair)
+        return await self._dispatch_single_call(
+            call, metadata=metadata if metadata is not None else "Split directional pair"
         )
 
-    async def execute_split_plan(
-        self, *, plan: DirectionalSplitPlanResponse
-    ) -> GaslessTransactionHandle:
-        """Execute all calls in a split plan as one wallet transaction.
+    async def merge_directional(
+        self,
+        *,
+        above_position_id: str,
+        below_position_id: str,
+        amount: int | Literal["max"] = "max",
+        metadata: str | None = None,
+    ) -> TransactionHandle:
+        """Merge a threshold pair into pUSD and middle-bucket YES positions.
 
-        Set up the required approvals before execution. Wait for confirmation
-        before requesting another plan with the remainder of your pUSD budget.
+        Consumes ABOVE at the lower line and BELOW at the higher line of one
+        directional event.
+
+        Args:
+            amount: Pairs to merge in six-decimal base units. The default
+                ``"max"`` merges the smaller of the two threshold balances.
+
+        Returns:
+            A transaction handle. Call ``wait()`` to wait for a terminal outcome.
         """
-        return await _combos_actions.execute_split_plan(self._ctx, plan=plan)
+        pair = _directional_actions.parse_directional_pair(
+            above_position_id=above_position_id,
+            below_position_id=below_position_id,
+            amount=amount,
+        )
+        call = await _directional_actions.build_merge_directional_call(self._ctx, pair)
+        return await self._dispatch_single_call(
+            call, metadata=metadata if metadata is not None else "Merge directional pair"
+        )
 
     async def request_combo_quote(
         self,
@@ -3834,13 +3739,13 @@ class AsyncSecureClient:
     ) -> MarketPositionContext:
         if (condition_id is None) == (market_id is None):
             raise UserInputError("Provide exactly one of condition_id or market_id")
-        if condition_id is not None:
-            directional = resolve_directional_condition_position_context(
-                condition_id,
-                position_manager=cast(EvmAddress, self._ctx.environment_config.position_manager),
+        # Directional conditions resolve without a market listing.
+        if condition_id is not None and is_directional_condition_id(condition_id):
+            return build_directional_position_context(
+                normalize_directional_condition_id(condition_id),
+                cast(EvmAddress, self._ctx.environment_config.position_manager),
             )
-            if directional is not None:
-                return directional
+        if condition_id is not None:
             context = f"condition {condition_id}"
             if closed is None:
                 page = await self.list_markets(

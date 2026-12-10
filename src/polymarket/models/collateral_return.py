@@ -1,12 +1,12 @@
 from __future__ import annotations
 
-import re
 from decimal import Decimal
 from enum import StrEnum
 from typing import Literal
 
 from pydantic import Field, field_validator
 
+from polymarket.errors import UserInputError
 from polymarket.models._validators import (
     parse_decimal_string,
     parse_e6_decimal_string,
@@ -42,10 +42,10 @@ class CollateralReturnOperationKind(StrEnum):
     INJECT = "inject"
     CONVERT_TO_YES_BASKET = "convert_to_yes_basket"
     MERGE_FROM_YES_BASKET = "merge_from_yes_basket"
-    COMPRESS = "compress"
     MERGE_DIRECTIONAL = "merge_directional"
     HORIZONTAL_MERGE = "horizontal_merge"
     SPLIT_DIRECTIONAL = "split_directional"
+    COMPRESS = "compress"
 
 
 class CollateralReturnOperation(BaseModel):
@@ -101,7 +101,7 @@ class CollateralReturnRouterCall(BaseModel):
     data: HexString
 
 
-class _CollateralReturnPlanFields(BaseModel):
+class CollateralReturnPlanResponse(BaseModel):
     """An executable plan that returns redundant position value as collateral.
 
     The plan is an inspectable artifact: review ``net_pusd_out`` and
@@ -121,6 +121,7 @@ class _CollateralReturnPlanFields(BaseModel):
     starting_pusd: Decimal
     net_pusd_out: Decimal
     final_pusd: Decimal
+    operations: tuple[CollateralReturnOperation, ...]
     operation_count: int
     truncated: bool
     estimated_cost: float
@@ -131,6 +132,7 @@ class _CollateralReturnPlanFields(BaseModel):
         default_factory=CollateralReturnPositionSummary
     )
     candidate_position_ids: tuple[PositionId, ...]
+    router_call: CollateralReturnRouterCall
 
     _parse_decimal_fields = field_validator(
         "starting_pusd",
@@ -141,33 +143,25 @@ class _CollateralReturnPlanFields(BaseModel):
     )(parse_decimal_string)
 
 
-CollateralReturnScope = Literal["combos", "directional", "directional_split"]
-
-
-class DirectionalCollateralReturnScope(StrEnum):
-    """The directional inventory workflow represented by a returned plan."""
+class CollateralReturnScope(StrEnum):
+    """The kind of directional plan."""
 
     DIRECTIONAL = "directional"
+    """Return collateral from directional positions."""
     DIRECTIONAL_SPLIT = "directional_split"
-
-
-class CollateralReturnPlanResponse(_CollateralReturnPlanFields):
-    """An inspectable collateral-return plan with one exact execution call."""
-
-    scope: Literal["combos"] | None = None
-    operations: tuple[CollateralReturnOperation, ...]
-    router_call: CollateralReturnRouterCall
+    """Spend pUSD and bucket positions to rebuild threshold positions."""
 
 
 class DirectionalCollateralReturnOperation(BaseModel):
-    """One directional inventory operation and its collateral movement."""
+    """One directional operation and its collateral movement."""
 
     kind: CollateralReturnOperationKind | str
     event_id: DirectionalEventId
     condition_id: ConditionId | None = None
-    low_line: int | None = Field(default=None, gt=0)
-    high_line: int | None = Field(default=None, gt=0)
+    low_line: int | None = None
+    high_line: int | None = None
     outcome: Literal[0, 1] | None = None
+    """Outcome index for single-condition operations: 0 is YES or ABOVE."""
     amount: Decimal
     pusd_out: Decimal
     pusd_in: Decimal | None = None
@@ -179,18 +173,15 @@ class DirectionalCollateralReturnOperation(BaseModel):
     @field_validator("kind", mode="before")
     @classmethod
     def _coerce_known_kind(cls, value: object) -> object:
-        if isinstance(value, str):
-            try:
-                return CollateralReturnOperationKind(value)
-            except ValueError:
-                return value
-        return value
+        try:
+            return CollateralReturnOperationKind(value)
+        except ValueError:
+            return value
 
     @field_validator("event_id", mode="before")
     @classmethod
-    def _normalize_event(cls, value: object) -> DirectionalEventId:
-        from polymarket.directional import normalize_directional_event_id
-        from polymarket.errors import UserInputError
+    def _normalize_event_id(cls, value: object) -> DirectionalEventId:
+        from polymarket._internal.directional import normalize_directional_event_id
 
         if not isinstance(value, str):
             raise ValueError("Expected a directional event ID")
@@ -199,79 +190,48 @@ class DirectionalCollateralReturnOperation(BaseModel):
         except UserInputError as error:
             raise ValueError(str(error)) from error
 
-    @field_validator("condition_id", mode="before")
-    @classmethod
-    def _normalize_condition(cls, value: object) -> ConditionId | None:
-        from polymarket.directional import normalize_directional_condition_id
-        from polymarket.errors import UserInputError
 
-        if value is None:
-            return None
-        if not isinstance(value, str):
-            raise ValueError("Expected a directional condition ID")
-        try:
-            return ConditionId(normalize_directional_condition_id(value))
-        except UserInputError as error:
-            raise ValueError(str(error)) from error
+class DirectionalCollateralReturnPlanResponse(BaseModel):
+    """An executable directional plan with ordered calls.
 
-
-class _DirectionalPlanFields(_CollateralReturnPlanFields):
-    """Directional operations and their exact, ordered execution calls.
-
-    Inspect the collateral and position impact before execution. Empty plans may
-    be returned when there is no eligible inventory; they cannot be executed.
-    Unknown operation kinds remain inspectable and execution uses the ordered
-    calls without recomputing or interpreting those operations.
+    Review ``operations``, ``net_pusd_out`` and ``position_summary`` before
+    executing it with ``execute_collateral_return_plan``, which signs every call
+    in ``router_calls`` as one wallet transaction. A plan without calls has
+    nothing to execute. When ``truncated`` is True, execute the plan and wait
+    for it to confirm before requesting the next one.
     """
 
+    plan_hash: HexString
+    chain_id: int
+    wallet: EvmAddress
+    scope: CollateralReturnScope
+    block_number: int
+    starting_pusd: Decimal
+    net_pusd_out: Decimal
+    final_pusd: Decimal
     operations: tuple[DirectionalCollateralReturnOperation, ...]
+    operation_count: int
+    truncated: bool
+    estimated_cost: float
+    required_pusd_input: Decimal
+    required_positions: tuple[CollateralReturnPositionAmount, ...]
+    position_summary: CollateralReturnPositionSummary
+    candidate_position_ids: tuple[PositionId, ...]
     router_calls: tuple[CollateralReturnRouterCall, ...]
 
-    @field_validator("router_calls")
-    @classmethod
-    def _validate_router_calls(
-        cls, calls: tuple[CollateralReturnRouterCall, ...]
-    ) -> tuple[CollateralReturnRouterCall, ...]:
-        for call in calls:
-            if re.fullmatch(r"0x[0-9a-fA-F]{40}", str(call.to)) is None:
-                raise ValueError("Expected a 20-byte Router address")
-            if re.fullmatch(r"0x(?:[0-9a-fA-F]{2})*", call.data) is None:
-                raise ValueError("Expected hexadecimal Router calldata")
-        return calls
-
-    @field_validator("wallet")
-    @classmethod
-    def _validate_wallet(cls, value: EvmAddress) -> EvmAddress:
-        if re.fullmatch(r"0x[0-9a-fA-F]{40}", str(value)) is None:
-            raise ValueError("Expected a wallet address")
-        return value
-
-    @field_validator("plan_hash")
-    @classmethod
-    def _validate_plan_hash(cls, value: HexString) -> HexString:
-        if re.fullmatch(r"0x(?:[0-9a-fA-F]{2})*", value) is None:
-            raise ValueError("Expected a hexadecimal plan hash")
-        return value
-
-
-class DirectionalCollateralReturnPlanResponse(_DirectionalPlanFields):
-    """A directional collateral-return plan with exact ordered execution calls."""
-
-    scope: Literal[DirectionalCollateralReturnScope.DIRECTIONAL]
-
-
-class DirectionalSplitPlanResponse(_DirectionalPlanFields):
-    """A directional split plan that spends collateral within the requested budget."""
-
-    scope: Literal[DirectionalCollateralReturnScope.DIRECTIONAL_SPLIT]
+    _parse_decimal_fields = field_validator(
+        "starting_pusd",
+        "net_pusd_out",
+        "final_pusd",
+        "required_pusd_input",
+        mode="before",
+    )(parse_decimal_string)
 
 
 __all__ = [
     "CollateralReturnScope",
-    "DirectionalCollateralReturnScope",
     "DirectionalCollateralReturnOperation",
     "DirectionalCollateralReturnPlanResponse",
-    "DirectionalSplitPlanResponse",
     "CollateralReturnOperation",
     "CollateralReturnOperationKind",
     "CollateralReturnPlanResponse",

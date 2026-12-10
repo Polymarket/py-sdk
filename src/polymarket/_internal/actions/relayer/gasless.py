@@ -137,16 +137,13 @@ async def build_signed_payload_for_wallet_type(
     calls: list[TransactionCall],
     metadata: str,
     safe_multisend: str | None = None,
-    max_proxy_gas_limit: int | None = None,
 ) -> RelayerEnvelope:
     """Fetch a fresh nonce, sign, and build the relayer payload for the wallet type."""
     wallet_type = ctx.wallet_type
     if wallet_type == "DEPOSIT_WALLET":
         return await build_signed_deposit_wallet_payload(ctx, calls=calls, metadata=metadata)
     if wallet_type == "POLY_PROXY":
-        return await build_signed_proxy_payload(
-            ctx, calls=calls, metadata=metadata, max_gas_limit=max_proxy_gas_limit
-        )
+        return await build_signed_proxy_payload(ctx, calls=calls, metadata=metadata)
     if wallet_type == "GNOSIS_SAFE":
         return await build_signed_safe_payload(
             ctx, calls=calls, metadata=metadata, safe_multisend=safe_multisend
@@ -255,7 +252,6 @@ async def build_signed_proxy_payload(
     *,
     calls: list[TransactionCall],
     metadata: str,
-    max_gas_limit: int | None = None,
 ) -> RelayerEnvelope:
     params = await fetch_relay_payload(
         ctx.relayer, address=ctx.signer.address, type=RelayerTransactionType.PROXY
@@ -266,8 +262,6 @@ async def build_signed_proxy_payload(
     gas_limit = await _estimate_proxy_gas_limit(
         ctx, from_address=ctx.signer.address, to=to, data=data
     )
-    if max_gas_limit is not None and int(gas_limit) > max_gas_limit:
-        raise UserInputError("Directional proxy plan exceeds the simulation gas ceiling")
     hash_ = build_proxy_transaction_hash(
         from_address=EvmAddress(ctx.signer.address),
         to=EvmAddress(to),
@@ -532,16 +526,13 @@ def build_signed_payload_for_wallet_type_sync(
     calls: list[TransactionCall],
     metadata: str,
     safe_multisend: str | None = None,
-    max_proxy_gas_limit: int | None = None,
 ) -> RelayerEnvelope:
     """Fetch a fresh nonce, sign, and build the relayer payload for the wallet type."""
     wallet_type = ctx.wallet_type
     if wallet_type == "DEPOSIT_WALLET":
         return build_signed_deposit_wallet_payload_sync(ctx, calls=calls, metadata=metadata)
     if wallet_type == "POLY_PROXY":
-        return build_signed_proxy_payload_sync(
-            ctx, calls=calls, metadata=metadata, max_gas_limit=max_proxy_gas_limit
-        )
+        return build_signed_proxy_payload_sync(ctx, calls=calls, metadata=metadata)
     if wallet_type == "GNOSIS_SAFE":
         return build_signed_safe_payload_sync(
             ctx, calls=calls, metadata=metadata, safe_multisend=safe_multisend
@@ -618,7 +609,6 @@ def build_signed_proxy_payload_sync(
     *,
     calls: list[TransactionCall],
     metadata: str,
-    max_gas_limit: int | None = None,
 ) -> RelayerEnvelope:
     params = fetch_relay_payload_sync(
         ctx.relayer, address=ctx.signer.address, type=RelayerTransactionType.PROXY
@@ -629,8 +619,6 @@ def build_signed_proxy_payload_sync(
     gas_limit = _estimate_proxy_gas_limit_sync(
         ctx, from_address=ctx.signer.address, to=to, data=data
     )
-    if max_gas_limit is not None and int(gas_limit) > max_gas_limit:
-        raise UserInputError("Directional proxy plan exceeds the simulation gas ceiling")
     hash_ = build_proxy_transaction_hash(
         from_address=EvmAddress(ctx.signer.address),
         to=EvmAddress(to),

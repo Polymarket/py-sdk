@@ -8,13 +8,8 @@ from eth_abi.abi import encode as abi_encode
 from eth_utils.crypto import keccak
 from eth_utils.hexadecimal import decode_hex
 
-from polymarket.directional import (
-    decode_directional_event_id,
-    derive_threshold_condition_id,
-    normalize_directional_event_id,
-)
 from polymarket.errors import UnexpectedResponseError, UserInputError
-from polymarket.models.directional import ThresholdSideInput
+from polymarket.models.types import DirectionalEventId
 from polymarket.types import EvmAddress, HexString
 
 MAX_UINT256 = (1 << 256) - 1
@@ -278,121 +273,26 @@ def router_redeem_call(
     return TransactionCall(to=router, data=cast(HexString, "0x" + payload.hex()))
 
 
-def router_horizontal_split_call(
-    *, router: EvmAddress, event_id: str, amount: int
-) -> TransactionCall:
-    """Build a call that splits pUSD into a complete directional event basket."""
-    _expect_positive_amount(amount)
-    event = normalize_directional_event_id(event_id)
-    payload = _selector("horizontalSplit(bytes29,uint256)") + abi_encode(
-        ["bytes29", "uint256"], [bytes.fromhex(event[2:]), amount]
-    )
-    return TransactionCall(to=router, data=HexString("0x" + payload.hex()))
-
-
-def router_horizontal_merge_call(
-    *, router: EvmAddress, event_id: str, amount: int
-) -> TransactionCall:
-    """Build a call that merges a complete directional event basket into pUSD."""
-    _expect_positive_amount(amount)
-    event = normalize_directional_event_id(event_id)
-    payload = _selector("horizontalMerge(bytes29,uint256)") + abi_encode(
-        ["bytes29", "uint256"], [bytes.fromhex(event[2:]), amount]
-    )
-    return TransactionCall(to=router, data=HexString("0x" + payload.hex()))
-
-
-def router_convert_call(
-    *, router: EvmAddress, event_id: str, condition_index: int, amount: int
-) -> TransactionCall:
-    """Build a call that converts a bucket NO position into complementary bucket YES shares."""
-    _expect_positive_amount(amount)
-    event = normalize_directional_event_id(event_id)
-    count = decode_directional_event_id(event).bucket_count
-    _expect_uint256(condition_index, "Condition index")
-    if condition_index > count:
-        raise UserInputError("condition_index must identify a real bucket or Void")
-    payload = _selector("convert(bytes29,uint16,uint256)") + abi_encode(
-        ["bytes29", "uint16", "uint256"], [bytes.fromhex(event[2:]), condition_index, amount]
-    )
-    return TransactionCall(to=router, data=HexString("0x" + payload.hex()))
-
-
-def router_compose_threshold_call(
-    *, router: EvmAddress, event_id: str, line: int, side: ThresholdSideInput, amount: int
-) -> TransactionCall:
-    """Build a call that composes bucket YES shares into a threshold position."""
-    _expect_positive_amount(amount)
-    event = normalize_directional_event_id(event_id)
-    derive_threshold_condition_id(event, line)
-    payload = _selector("composeThreshold(bytes29,uint256,uint8,uint256)") + abi_encode(
-        ["bytes29", "uint256", "uint8", "uint256"],
-        [bytes.fromhex(event[2:]), line, _threshold_side_index(side), amount],
-    )
-    return TransactionCall(to=router, data=HexString("0x" + payload.hex()))
-
-
-def router_decompose_threshold_call(
-    *, router: EvmAddress, event_id: str, line: int, side: ThresholdSideInput, amount: int
-) -> TransactionCall:
-    """Build a call that restores bucket YES shares from a threshold position."""
-    _expect_positive_amount(amount)
-    event = normalize_directional_event_id(event_id)
-    derive_threshold_condition_id(event, line)
-    payload = _selector("decomposeThreshold(bytes29,uint256,uint8,uint256)") + abi_encode(
-        ["bytes29", "uint256", "uint8", "uint256"],
-        [bytes.fromhex(event[2:]), line, _threshold_side_index(side), amount],
-    )
-    return TransactionCall(to=router, data=HexString("0x" + payload.hex()))
-
-
 def router_merge_directional_call(
-    *, router: EvmAddress, event_id: str, low_line: int, high_line: int, amount: int
+    *, router: EvmAddress, event_id: DirectionalEventId, low_line: int, high_line: int, amount: int
 ) -> TransactionCall:
-    """Build a call that returns pUSD from an ordered directional pair."""
-    _expect_positive_amount(amount)
-    event = normalize_directional_event_id(event_id)
-    _expect_directional_lines(event, low_line, high_line)
+    """Build a Router call that merges ABOVE at ``low_line`` and BELOW at ``high_line``."""
     payload = _selector("mergeDirectional(bytes29,uint256,uint256,uint256)") + abi_encode(
         ["bytes29", "uint256", "uint256", "uint256"],
-        [bytes.fromhex(event[2:]), low_line, high_line, amount],
+        [bytes.fromhex(event_id[2:]), low_line, high_line, amount],
     )
     return TransactionCall(to=router, data=HexString("0x" + payload.hex()))
 
 
 def router_split_directional_call(
-    *, router: EvmAddress, event_id: str, low_line: int, high_line: int, amount: int
+    *, router: EvmAddress, event_id: DirectionalEventId, low_line: int, high_line: int, amount: int
 ) -> TransactionCall:
-    """Build a call that restores a pair from pUSD and middle-bucket YES shares."""
-    _expect_positive_amount(amount)
-    event = normalize_directional_event_id(event_id)
-    _expect_directional_lines(event, low_line, high_line)
+    """Build a Router call that splits into ABOVE at ``low_line`` and BELOW at ``high_line``."""
     payload = _selector("splitDirectional(bytes29,uint256,uint256,uint256)") + abi_encode(
         ["bytes29", "uint256", "uint256", "uint256"],
-        [bytes.fromhex(event[2:]), low_line, high_line, amount],
+        [bytes.fromhex(event_id[2:]), low_line, high_line, amount],
     )
     return TransactionCall(to=router, data=HexString("0x" + payload.hex()))
-
-
-def _expect_positive_amount(amount: int) -> None:
-    _expect_uint256(amount, "Directional amount")
-    if amount == 0:
-        raise UserInputError("Directional amount must be positive")
-
-
-def _expect_directional_lines(event_id: str, low_line: int, high_line: int) -> None:
-    derive_threshold_condition_id(event_id, low_line)
-    derive_threshold_condition_id(event_id, high_line)
-    if low_line >= high_line:
-        raise UserInputError("The ABOVE threshold must be lower than the BELOW threshold")
-
-
-def _threshold_side_index(side: ThresholdSideInput) -> int:
-    if side == "above":
-        return 0
-    if side == "below":
-        return 1
-    raise UserInputError("side must be 'above' or 'below'")
 
 
 def combinatorial_prepare_condition_call(
@@ -531,11 +431,6 @@ __all__ = [
     "merge_v2_call",
     "redeem_v2_call",
     "router_merge_call",
-    "router_compose_threshold_call",
-    "router_convert_call",
-    "router_decompose_threshold_call",
-    "router_horizontal_merge_call",
-    "router_horizontal_split_call",
     "router_merge_directional_call",
     "router_redeem_call",
     "router_split_call",

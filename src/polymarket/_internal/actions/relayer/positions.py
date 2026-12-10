@@ -12,7 +12,6 @@ from polymarket._internal.protocol import (
     DecodedV2OutcomePositionId,
     decode_v2_outcome_position_id,
 )
-from polymarket.directional import normalize_directional_condition_id
 from polymarket.errors import UnexpectedResponseError, UserInputError
 from polymarket.models.data.portfolio import Position
 from polymarket.models.gamma.market import Market
@@ -61,25 +60,16 @@ class MarketPositionContext:
 DecodedComboOutcomePositionId = DecodedV2OutcomePositionId
 
 
-def resolve_directional_condition_position_context(
-    condition_id: str, position_manager: EvmAddress
-) -> MarketPositionContext | None:
-    if not condition_id.lower().startswith("0x04"):
-        return None
-    if len(condition_id) == 66:
-        try:
-            value = int(condition_id, 16)
-        except ValueError:
-            return None
-        if value & (((1 << 64) - 1) << 40):
-            return None
-    canonical = normalize_directional_condition_id(condition_id)
+def build_directional_position_context(
+    condition_id: ConditionId, position_manager: EvmAddress
+) -> MarketPositionContext:
+    """Build the position context of a normalized directional condition, which has no market."""
     return MarketPositionContext(
         protocol="v2",
         market_id=None,
-        condition_id=canonical,
+        condition_id=condition_id,
         position_erc1155_address=position_manager,
-        token_ids=derive_combo_outcome_position_ids(canonical),
+        token_ids=derive_combo_outcome_position_ids(condition_id),
     )
 
 
@@ -377,6 +367,7 @@ def _parse_position_id(position_id: str) -> int:
 
 
 __all__ = [
+    "build_directional_position_context",
     "BinaryPositions",
     "BatchMergePositionRequest",
     "CanonicalComboLegs",
@@ -397,7 +388,6 @@ __all__ = [
     "normalize_market_position_context",
     "parse_market_id",
     "resolve_binary_positions_condition_id",
-    "resolve_directional_condition_position_context",
     "resolve_merge_amount",
     "resolve_merge_amount_from_balances",
 ]

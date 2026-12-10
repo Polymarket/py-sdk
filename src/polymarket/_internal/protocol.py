@@ -42,7 +42,7 @@ def decode_v2_outcome_position_id(position_id: PositionId | str) -> DecodedV2Out
         raise UserInputError("Protocol v2 position ID must be a YES/NO position ID")
     condition_id = f"0x{encoded[:-2]}"
     if module_id == 4:
-        from polymarket.directional import normalize_directional_condition_id
+        from polymarket._internal.directional import normalize_directional_condition_id
 
         return DecodedV2OutcomePositionId(
             condition_id=normalize_directional_condition_id(condition_id),

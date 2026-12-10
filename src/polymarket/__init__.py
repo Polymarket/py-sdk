@@ -1,11 +1,6 @@
 from polymarket.auth import BuilderApiKey, RelayerApiKey
 from polymarket.calls import TransactionCall
 from polymarket.clients import AsyncPublicClient, AsyncSecureClient, PublicClient, SecureClient
-from polymarket.directional import (
-    decode_position_id,
-    derive_directional_bucket_positions,
-    derive_directional_threshold_positions,
-)
 from polymarket.environments import PRODUCTION, Environment
 from polymarket.errors import (
     AutoCancelDailyLimitError,
@@ -59,16 +54,9 @@ from polymarket.models import (
     CtfConditionId,
     CurrentReward,
     CurrentRewardConfig,
-    DecodedPositionId,
-    DirectionalBucketPositions,
-    DirectionalBucketSide,
     DirectionalCollateralReturnOperation,
     DirectionalCollateralReturnPlanResponse,
-    DirectionalCollateralReturnScope,
     DirectionalEventId,
-    DirectionalInstrumentKind,
-    DirectionalSplitPlanResponse,
-    DirectionalThresholdPositions,
     EarningBreakdown,
     Erc20TradingApproval,
     Erc1155TradingApproval,
@@ -175,8 +163,6 @@ from polymarket.models import (
     TagReference,
     Team,
     TeamOrdering,
-    ThresholdSide,
-    ThresholdSideInput,
     TickSize,
     TokenId,
     TotalUserEarning,
@@ -366,17 +352,6 @@ from polymarket.types import EvmAddress, HexString, TransactionHash
 from polymarket.version import __version__
 
 __all__ = [
-    "DecodedPositionId",
-    "DirectionalBucketPositions",
-    "DirectionalBucketSide",
-    "DirectionalInstrumentKind",
-    "DirectionalEventId",
-    "DirectionalThresholdPositions",
-    "ThresholdSide",
-    "ThresholdSideInput",
-    "decode_position_id",
-    "derive_directional_bucket_positions",
-    "derive_directional_threshold_positions",
     "PerpsPositionSnapshotFill",
     "PerpsPositionSnapshotCandle",
     "PerpsPositionSnapshotMarker",
@@ -520,8 +495,6 @@ __all__ = [
     "CollateralReturnScope",
     "DirectionalCollateralReturnOperation",
     "DirectionalCollateralReturnPlanResponse",
-    "DirectionalCollateralReturnScope",
-    "DirectionalSplitPlanResponse",
     "ConnectionLostError",
     "ClobTrade",
     "ComboAcceptFailureReason",
@@ -554,6 +527,7 @@ __all__ = [
     "EoaTransactionHandle",
     "Environment",
     "Event",
+    "DirectionalEventId",
     "EventId",
     "EvmAddress",
     "GaslessTransaction",
