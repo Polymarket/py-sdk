@@ -3281,7 +3281,7 @@ class SecureClient:
         returns it to the wallet as collateral. Planning can take several
         minutes for wallets with many positions. Inspect the plan — notably
         ``net_pusd_out`` and ``position_summary`` — before executing it
-        with :meth:`execute_collateral_return_plan`.
+        with :meth:`execute_plan`.
 
         Returns:
             The collateral return plan. When ``truncated`` is True the plan
@@ -3290,23 +3290,23 @@ class SecureClient:
         """
         return _combos_actions.plan_collateral_return_sync(self._ctx)
 
-    def execute_collateral_return_plan(
+    def execute_plan(
         self, *, plan: CollateralReturnPlanResponse | DirectionalCollateralReturnPlanResponse
     ) -> SyncGaslessTransactionHandle:
-        """Execute a collateral return plan.
+        """Execute a plan.
 
-        The plan executes exactly as returned by :meth:`plan_collateral_return`,
-        :meth:`plan_directional_collateral_return` or
-        :meth:`plan_directional_split`; nothing
-        is recomputed client-side. A directional plan's calls are signed as one
-        wallet transaction.
+        Accepts the plans returned by :meth:`plan_collateral_return`,
+        :meth:`plan_directional_collateral_return` and
+        :meth:`plan_directional_split`. The plan executes exactly as returned;
+        nothing is recomputed client-side. A directional plan's calls are
+        signed as one wallet transaction.
         No approval transactions are submitted implicitly.
 
         Example::
 
             plan = client.plan_collateral_return()
             while plan.net_pusd_out > 0:
-                handle = client.execute_collateral_return_plan(plan=plan)
+                handle = client.execute_plan(plan=plan)
                 handle.wait()
                 if not plan.truncated:
                     break
@@ -3322,13 +3322,21 @@ class SecureClient:
         """
         return _combos_actions.execute_collateral_return_plan_sync(self._ctx, plan=plan)
 
-    def execute_plan(
+    def execute_collateral_return_plan(
         self, *, plan: CollateralReturnPlanResponse | DirectionalCollateralReturnPlanResponse
     ) -> SyncGaslessTransactionHandle:
-        """Execute a plan. Alias of :meth:`execute_collateral_return_plan`.
+        """Execute a collateral return plan.
 
-        Accepts collateral return, directional collateral return and directional
-        split plans, and signs the plan's calls as one wallet transaction.
+        Deprecated: use :meth:`execute_plan`, which takes the same ``plan``
+        argument and also executes directional plans.
+
+        Before::
+
+            handle = client.execute_collateral_return_plan(plan=plan)
+
+        After::
+
+            handle = client.execute_plan(plan=plan)
         """
         return _combos_actions.execute_collateral_return_plan_sync(self._ctx, plan=plan)
 
@@ -3347,7 +3355,6 @@ class SecureClient:
         *,
         max_spend: Decimal | int | float | str,
         condition_id: str | None = None,
-        event_id: str | None = None,
     ) -> DirectionalCollateralReturnPlanResponse:
         """Plan directional splits that rebuild threshold positions.
 
@@ -3357,16 +3364,12 @@ class SecureClient:
         the remaining budget.
 
         Args:
-            max_spend: Maximum pUSD to spend. Digits past the sixth decimal are
-                dropped.
+            max_spend: Maximum pUSD to spend, with at most six decimal places.
             condition_id: Condition ID of any market in a directional event.
                 Limits the plan to the event containing that condition.
-            event_id: Event ID from a directional plan operation or activity
-                row. Limits the plan to that event. Pass at most one of
-                ``condition_id`` and ``event_id``.
         """
         return _combos_actions.plan_directional_split_sync(
-            self._ctx, max_spend=max_spend, condition_id=condition_id, event_id=event_id
+            self._ctx, max_spend=max_spend, condition_id=condition_id
         )
 
     def split_directional(

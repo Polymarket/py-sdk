@@ -6,7 +6,7 @@ from typing import Literal
 
 from pydantic import Field, field_validator
 
-from polymarket.errors import UserInputError
+from polymarket.models._directional import parse_directional_event_id
 from polymarket.models._validators import (
     parse_decimal_string,
     parse_e6_decimal_string,
@@ -106,7 +106,7 @@ class CollateralReturnPlanResponse(BaseModel):
 
     The plan is an inspectable artifact: review ``net_pusd_out`` and
     ``position_summary`` before executing it with
-    ``execute_collateral_return_plan``. Execution submits ``router_call``
+    ``execute_plan``. Execution submits ``router_call``
     exactly as planned; nothing is recomputed client-side.
 
     When ``truncated`` is True the plan covers only one executable chunk.
@@ -181,14 +181,9 @@ class DirectionalCollateralReturnOperation(BaseModel):
     @field_validator("event_id", mode="before")
     @classmethod
     def _normalize_event_id(cls, value: object) -> DirectionalEventId:
-        from polymarket._internal.directional import normalize_directional_event_id
-
         if not isinstance(value, str):
             raise ValueError("Expected a directional event ID")
-        try:
-            return normalize_directional_event_id(value)
-        except UserInputError as error:
-            raise ValueError(str(error)) from error
+        return DirectionalEventId(parse_directional_event_id(value))
 
 
 class DirectionalCollateralReturnPlanResponse(BaseModel):

@@ -228,7 +228,7 @@ def test_execute_submits_router_call_for_deposit_wallet() -> None:
         install_combos_routes(client, submit_captured, {_SUBMIT_PATH: _SUBMIT_OK})
         plan = CollateralReturnPlanResponse.parse_response(_plan_payload(wallet=str(client.wallet)))
         try:
-            handle = await client.execute_collateral_return_plan(plan=plan)
+            handle = await client.execute_plan(plan=plan)
             assert handle.transaction_id == "tx-collateral-return"
         finally:
             await client.close()
@@ -261,7 +261,7 @@ def test_sync_execute_submits_router_call_for_deposit_wallet() -> None:
     install_sync_combos_handler(client, submit_handler)
     plan = CollateralReturnPlanResponse.parse_response(_plan_payload(wallet=str(client.wallet)))
     try:
-        handle = client.execute_collateral_return_plan(plan=plan)
+        handle = client.execute_plan(plan=plan)
         assert handle.transaction_id == "tx-collateral-return"
     finally:
         client.close()
@@ -277,7 +277,7 @@ def test_plan_and_execute_reject_eoa_wallets() -> None:
             with pytest.raises(UserInputError, match="EOA"):
                 await client.plan_collateral_return()
             with pytest.raises(UserInputError, match="EOA"):
-                await client.execute_collateral_return_plan(plan=plan)
+                await client.execute_plan(plan=plan)
         finally:
             await client.close()
 
@@ -290,13 +290,13 @@ def test_execute_rejects_mismatched_plans() -> None:
         wallet = str(client.wallet)
         try:
             with pytest.raises(UserInputError, match="does not match"):
-                await client.execute_collateral_return_plan(
+                await client.execute_plan(
                     plan=CollateralReturnPlanResponse.parse_response(
                         _plan_payload(wallet=_OTHER_WALLET)
                     )
                 )
             with pytest.raises(UserInputError, match="chain id"):
-                await client.execute_collateral_return_plan(
+                await client.execute_plan(
                     plan=CollateralReturnPlanResponse.parse_response(
                         _plan_payload(wallet=wallet, chain_id=80002)
                     )
@@ -324,7 +324,7 @@ def test_execute_does_not_retry_plan_rejections() -> None:
         plan = CollateralReturnPlanResponse.parse_response(_plan_payload(wallet=str(client.wallet)))
         try:
             with pytest.raises(RequestRejectedError, match="fresh plan required") as excinfo:
-                await client.execute_collateral_return_plan(plan=plan)
+                await client.execute_plan(plan=plan)
             assert excinfo.value.status == 409
         finally:
             await client.close()
@@ -358,7 +358,7 @@ def test_execute_resubmits_with_fresh_nonce_on_transient_wallet_busy() -> None:
         install_combos_handler(client, handler)
         plan = CollateralReturnPlanResponse.parse_response(_plan_payload(wallet=str(client.wallet)))
         try:
-            handle = await client.execute_collateral_return_plan(plan=plan)
+            handle = await client.execute_plan(plan=plan)
             assert handle.transaction_id == "tx-collateral-return"
         finally:
             await client.close()
@@ -390,7 +390,7 @@ def test_execute_self_heals_with_nonce_from_submit_error() -> None:
         install_combos_handler(client, handler)
         plan = CollateralReturnPlanResponse.parse_response(_plan_payload(wallet=str(client.wallet)))
         try:
-            handle = await client.execute_collateral_return_plan(plan=plan)
+            handle = await client.execute_plan(plan=plan)
             assert handle.transaction_id == "tx-collateral-return"
         finally:
             await client.close()
@@ -500,7 +500,7 @@ def test_plan_directional_split_scopes_the_plan_to_the_condition_event() -> None
         try:
             # A bytes32 condition with a zero final byte is accepted too.
             return await client.plan_directional_split(
-                max_spend="0.0000019", condition_id=_threshold_condition_id(1) + "00"
+                max_spend="0.000001", condition_id=_threshold_condition_id(1) + "00"
             )
         finally:
             await client.close()
@@ -509,7 +509,6 @@ def test_plan_directional_split_scopes_the_plan_to_the_condition_event() -> None
     body = request_json(captured[0])
     assert body["scope"] == "directional_split"
     assert body["event_id"] == _DIRECTIONAL_EVENT_ID + "000000"
-    # Extra precision is truncated so the budget never grows.
     assert Decimal(body["max_pusd_input"]) == Decimal("0.000001")
     assert plan.scope is CollateralReturnScope.DIRECTIONAL_SPLIT
     assert plan.operations[0].event_id == _DIRECTIONAL_EVENT_ID
@@ -519,16 +518,9 @@ def test_plan_directional_split_scopes_the_plan_to_the_condition_event() -> None
 @pytest.mark.parametrize(
     ("kwargs", "message"),
     [
-        (
-            {
-                "max_spend": 1,
-                "condition_id": _threshold_condition_id(1),
-                "event_id": _DIRECTIONAL_EVENT_ID,
-            },
-            "at most one of condition_id or event_id",
-        ),
         ({"max_spend": 1, "condition_id": _CONDITION_ID}, "directional"),
-        ({"max_spend": "0.0000001"}, "at least 0.000001"),
+        ({"max_spend": "0.0000019"}, "at most six decimal places"),
+        ({"max_spend": 0.1 + 0.2}, "at most six decimal places"),
         ({"max_spend": 10**21}, "at most"),
         ({"max_spend": True}, "max_spend"),
     ],

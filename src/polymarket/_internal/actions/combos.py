@@ -23,7 +23,6 @@ from polymarket._internal.context import AsyncSecureClientContext, SyncSecureCli
 from polymarket._internal.directional import (
     directional_event_id_of,
     normalize_directional_condition_id,
-    normalize_directional_event_id,
 )
 from polymarket._internal.wallet import WalletType
 from polymarket.errors import RequestRejectedError, UnexpectedResponseError, UserInputError
@@ -33,7 +32,6 @@ from polymarket.models.collateral_return import (
     CollateralReturnScope,
     DirectionalCollateralReturnPlanResponse,
 )
-from polymarket.models.types import DirectionalEventId
 from polymarket.transactions import GaslessTransactionHandle, SyncGaslessTransactionHandle
 from polymarket.types import EvmAddress
 
@@ -90,18 +88,9 @@ def _parse_max_spend(max_spend: object) -> Decimal:
     value = coerce_positive_decimal("max_spend", max_spend)
     if value > _MAX_SPEND_LIMIT:
         raise UserInputError(f"max_spend must be at most {_MAX_SPEND_LIMIT}")
-    value = value.quantize(Decimal("0.000001"), rounding=ROUND_DOWN)
-    if value <= 0:
-        raise UserInputError("max_spend must be at least 0.000001")
+    if value != value.quantize(Decimal("0.000001"), rounding=ROUND_DOWN):
+        raise UserInputError("max_spend must have at most six decimal places")
     return value
-
-
-def _parse_split_event(condition_id: str | None, event_id: str | None) -> DirectionalEventId | None:
-    if condition_id is not None and event_id is not None:
-        raise UserInputError("Provide at most one of condition_id or event_id")
-    if condition_id is not None:
-        return directional_event_id_of(normalize_directional_condition_id(condition_id))
-    return None if event_id is None else normalize_directional_event_id(event_id)
 
 
 def _parse_directional_plan(
@@ -144,10 +133,13 @@ def _build_directional_split_plan_request(
     *,
     max_spend: object,
     condition_id: str | None,
-    event_id: str | None,
 ) -> dict[str, object]:
     budget = _parse_max_spend(max_spend)
-    event = _parse_split_event(condition_id, event_id)
+    event = (
+        None
+        if condition_id is None
+        else directional_event_id_of(normalize_directional_condition_id(condition_id))
+    )
     _require_supported_wallet_type(ctx.wallet_type)
     require_split_signer(ctx)
     return build_directional_plan_request(
@@ -163,10 +155,9 @@ async def plan_directional_split(
     *,
     max_spend: object,
     condition_id: str | None = None,
-    event_id: str | None = None,
 ) -> DirectionalCollateralReturnPlanResponse:
     body = _build_directional_split_plan_request(
-        ctx, max_spend=max_spend, condition_id=condition_id, event_id=event_id
+        ctx, max_spend=max_spend, condition_id=condition_id
     )
     data = await ctx.combos.post_json(_PLAN_PATH, json=body, timeout=_REQUEST_TIMEOUT)
     return _parse_directional_plan(data, CollateralReturnScope.DIRECTIONAL_SPLIT)
@@ -177,10 +168,9 @@ def plan_directional_split_sync(
     *,
     max_spend: object,
     condition_id: str | None = None,
-    event_id: str | None = None,
 ) -> DirectionalCollateralReturnPlanResponse:
     body = _build_directional_split_plan_request(
-        ctx, max_spend=max_spend, condition_id=condition_id, event_id=event_id
+        ctx, max_spend=max_spend, condition_id=condition_id
     )
     data = ctx.combos.post_json(_PLAN_PATH, json=body, timeout=_REQUEST_TIMEOUT)
     return _parse_directional_plan(data, CollateralReturnScope.DIRECTIONAL_SPLIT)

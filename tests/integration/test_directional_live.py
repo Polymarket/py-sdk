@@ -81,7 +81,10 @@ async def test_plan_directional_return_and_split_live(
     assert plan.wallet.lower() == str(deposit_wallet_client.wallet).lower()
     assert len(plan.router_calls) == plan.operation_count
 
-    split = await deposit_wallet_client.plan_directional_split(max_spend=1, event_id=event_id)
+    # Any condition of the event scopes the plan: use threshold line 1.
+    split = await deposit_wallet_client.plan_directional_split(
+        max_spend=1, condition_id=_threshold_condition_id(event_id[:60].lower(), _LOW_LINE)
+    )
     assert split.scope == CollateralReturnScope.DIRECTIONAL_SPLIT
     assert len(split.router_calls) == split.operation_count
     assert 0 <= split.required_pusd_input <= 1
