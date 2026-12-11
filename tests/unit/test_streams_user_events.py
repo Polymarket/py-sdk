@@ -220,6 +220,25 @@ def test_trade_seconds_fields_parsed_from_wire() -> None:
     assert event.payload.updated_at == datetime.fromtimestamp(1710000050, tz=UTC)
 
 
+@pytest.mark.parametrize("status", ["MATCHED", "CONFIRMED"])
+def test_trade_prefers_match_time_micro_for_matched_at(status: str) -> None:
+    from datetime import UTC, datetime
+
+    event = parse_user_event(
+        {
+            **_TRADE,
+            "status": status,
+            "match_time": "1710000000",
+            "last_update": "1710000050",
+            "match_time_micro": "1710000000123456",
+        }
+    )
+    assert isinstance(event, UserTradeEvent)
+    assert event.payload.status == status
+    assert event.payload.matched_at == datetime(2024, 3, 9, 16, 0, 0, 123456, tzinfo=UTC)
+    assert event.payload.updated_at == datetime.fromtimestamp(1710000050, tz=UTC)
+
+
 def test_trade_matched_at_accepts_matchtime_alias() -> None:
     from datetime import UTC, datetime
 

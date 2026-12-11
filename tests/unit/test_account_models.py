@@ -314,6 +314,12 @@ def test_clob_trade_parses_match_and_last_update() -> None:
     assert trade.updated_at == datetime.fromtimestamp(1700000010, tz=UTC)
 
 
+def test_clob_trade_prefers_match_time_micro_for_matched_at() -> None:
+    trade = ClobTrade.parse_response(_clob_trade_payload(match_time_micro="1700000000000042"))
+    assert trade.matched_at == datetime(2023, 11, 14, 22, 13, 20, 42, tzinfo=UTC)
+    assert trade.updated_at == datetime.fromtimestamp(1700000010, tz=UTC)
+
+
 def test_clob_trade_parses_epoch_seconds_strings_from_live_api() -> None:
     payload = _clob_trade_payload(match_time="1778445523", last_update="1778445531")
     trade = ClobTrade.parse_response(payload)

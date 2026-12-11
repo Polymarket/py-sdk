@@ -1,5 +1,6 @@
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
+from typing import cast
 
 
 def parse_order_book_hash(value: object) -> str | None:
@@ -98,6 +99,30 @@ def _parse_epoch_ms_or_iso_timestamp(value: object) -> object:
 
 
 _EPOCH_MS_THRESHOLD = 10**11
+_UNIX_EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
+
+
+def _prefer_match_time_micro(data: object) -> object:
+    """Replace ``match_time`` with the exact ``match_time_micro`` instant when present.
+
+    ``match_time_micro`` is a Unix epoch microseconds digit string. Older trades
+    omit it, so ``match_time`` (seconds) stays the fallback.
+    """
+    if not isinstance(data, dict):
+        return data
+    fields = dict(cast(dict[str, object], data))
+    micros = fields.pop("match_time_micro", None)
+    if micros is None or micros == "":
+        return fields
+    if isinstance(micros, bool) or not isinstance(micros, int | str) or not str(micros).isdecimal():
+        msg = f"invalid epoch-microseconds timestamp: {micros!r}"
+        raise ValueError(msg)
+    try:
+        fields["match_time"] = _UNIX_EPOCH + timedelta(microseconds=int(micros))
+    except OverflowError as error:
+        msg = f"invalid epoch-microseconds timestamp: {micros!r}"
+        raise ValueError(msg) from error
+    return fields
 
 
 def _parse_epoch_seconds_or_ms_timestamp(value: object) -> object:
@@ -207,5 +232,6 @@ __all__ = [
     "_parse_epoch_seconds_or_ms_timestamp",
     "_parse_epoch_seconds_timestamp",
     "_parse_expiration_timestamp",
+    "_prefer_match_time_micro",
     "_require_epoch_or_iso_timestamp",
 ]
