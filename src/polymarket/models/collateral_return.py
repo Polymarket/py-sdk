@@ -143,12 +143,12 @@ class CollateralReturnPlanResponse(BaseModel):
     )(parse_decimal_string)
 
 
-class DirectionalPlanKind(StrEnum):
-    """What a directional plan does."""
+class CollateralReturnScope(StrEnum):
+    """The kind of directional plan."""
 
-    RETURN = "directional"
+    DIRECTIONAL = "directional"
     """Return collateral from directional positions."""
-    SPLIT = "directional_split"
+    DIRECTIONAL_SPLIT = "directional_split"
     """Spend pUSD and bucket positions to rebuild threshold positions."""
 
 
@@ -222,8 +222,7 @@ class DirectionalCollateralReturnPlanResponse(BaseModel):
     plan_hash: HexString
     chain_id: int
     wallet: EvmAddress
-    kind: DirectionalPlanKind = Field(validation_alias="scope")
-    """Whether the plan returns collateral or splits."""
+    scope: CollateralReturnScope
     block_number: int
     starting_pusd: Decimal
     net_pusd_out: Decimal
@@ -249,7 +248,7 @@ class DirectionalCollateralReturnPlanResponse(BaseModel):
 
 
 __all__ = [
-    "DirectionalPlanKind",
+    "CollateralReturnScope",
     "DirectionalCollateralReturnOperation",
     "DirectionalCollateralReturnPlanResponse",
     "CollateralReturnOperation",

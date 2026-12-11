@@ -29,8 +29,8 @@ from polymarket.errors import RequestRejectedError, UnexpectedResponseError, Use
 from polymarket.models.clob.relayer import RelayerExecuteResponse
 from polymarket.models.collateral_return import (
     CollateralReturnPlanResponse,
+    CollateralReturnScope,
     DirectionalCollateralReturnPlanResponse,
-    DirectionalPlanKind,
 )
 from polymarket.transactions import GaslessTransactionHandle, SyncGaslessTransactionHandle
 from polymarket.types import EvmAddress
@@ -69,11 +69,11 @@ def plan_collateral_return_sync(ctx: SyncSecureClientContext) -> CollateralRetur
 def build_directional_plan_request(
     *,
     wallet: str,
-    kind: DirectionalPlanKind,
+    scope: CollateralReturnScope,
     max_spend: Decimal | None = None,
     event_id: str | None = None,
 ) -> dict[str, object]:
-    if kind is DirectionalPlanKind.RETURN:
+    if scope is CollateralReturnScope.DIRECTIONAL:
         return {"wallet": wallet, "scope": "directional"}
     # A split is an operation on the directional scope. The plan it returns
     # carries the directional_split scope.
@@ -103,11 +103,11 @@ def _parse_max_spend(max_spend: object) -> Decimal:
 
 
 def _parse_directional_plan(
-    data: object, kind: DirectionalPlanKind
+    data: object, scope: CollateralReturnScope
 ) -> DirectionalCollateralReturnPlanResponse:
     plan = DirectionalCollateralReturnPlanResponse.parse_response(data)
-    if plan.kind != kind:
-        raise UnexpectedResponseError("Expected a plan matching the requested kind")
+    if plan.scope != scope:
+        raise UnexpectedResponseError("Expected a plan matching the requested scope")
     return plan
 
 
@@ -115,26 +115,26 @@ async def plan_directional_collateral_return(
     ctx: AsyncSecureClientContext,
 ) -> DirectionalCollateralReturnPlanResponse:
     _require_supported_wallet_type(ctx.wallet_type)
-    kind = DirectionalPlanKind.RETURN
+    scope = CollateralReturnScope.DIRECTIONAL
     data = await ctx.combos.post_json(
         _PLAN_PATH,
-        json=build_directional_plan_request(wallet=str(ctx.wallet), kind=kind),
+        json=build_directional_plan_request(wallet=str(ctx.wallet), scope=scope),
         timeout=_REQUEST_TIMEOUT,
     )
-    return _parse_directional_plan(data, kind)
+    return _parse_directional_plan(data, scope)
 
 
 def plan_directional_collateral_return_sync(
     ctx: SyncSecureClientContext,
 ) -> DirectionalCollateralReturnPlanResponse:
     _require_supported_wallet_type(ctx.wallet_type)
-    kind = DirectionalPlanKind.RETURN
+    scope = CollateralReturnScope.DIRECTIONAL
     data = ctx.combos.post_json(
         _PLAN_PATH,
-        json=build_directional_plan_request(wallet=str(ctx.wallet), kind=kind),
+        json=build_directional_plan_request(wallet=str(ctx.wallet), scope=scope),
         timeout=_REQUEST_TIMEOUT,
     )
-    return _parse_directional_plan(data, kind)
+    return _parse_directional_plan(data, scope)
 
 
 def _build_directional_split_plan_request(
@@ -153,7 +153,7 @@ def _build_directional_split_plan_request(
     require_split_signer(ctx)
     return build_directional_plan_request(
         wallet=str(ctx.wallet),
-        kind=DirectionalPlanKind.SPLIT,
+        scope=CollateralReturnScope.DIRECTIONAL_SPLIT,
         max_spend=budget,
         event_id=event,
     )
@@ -169,7 +169,7 @@ async def plan_directional_split(
         ctx, max_spend=max_spend, condition_id=condition_id
     )
     data = await ctx.combos.post_json(_POSITIONS_PLAN_PATH, json=body, timeout=_REQUEST_TIMEOUT)
-    return _parse_directional_plan(data, DirectionalPlanKind.SPLIT)
+    return _parse_directional_plan(data, CollateralReturnScope.DIRECTIONAL_SPLIT)
 
 
 def plan_directional_split_sync(
@@ -182,7 +182,7 @@ def plan_directional_split_sync(
         ctx, max_spend=max_spend, condition_id=condition_id
     )
     data = ctx.combos.post_json(_POSITIONS_PLAN_PATH, json=body, timeout=_REQUEST_TIMEOUT)
-    return _parse_directional_plan(data, DirectionalPlanKind.SPLIT)
+    return _parse_directional_plan(data, CollateralReturnScope.DIRECTIONAL_SPLIT)
 
 
 async def execute_collateral_return_plan(
@@ -206,7 +206,7 @@ def execute_collateral_return_plan_sync(
 @dataclass(frozen=True, slots=True)
 class _PlanSubmission:
     plan_hash: str
-    kind: DirectionalPlanKind | None
+    scope: CollateralReturnScope | None
     calls: list[TransactionCall]
     safe_multisend: str | None
 
@@ -222,7 +222,7 @@ def _prepare_submission(
     if isinstance(plan, CollateralReturnPlanResponse):
         call = TransactionCall(to=plan.router_call.to, data=plan.router_call.data, value=0)
         return _PlanSubmission(
-            plan_hash=plan.plan_hash, kind=None, calls=[call], safe_multisend=None
+            plan_hash=plan.plan_hash, scope=None, calls=[call], safe_multisend=None
         )
 
     if not plan.router_calls:
@@ -232,7 +232,7 @@ def _prepare_submission(
         raise UnexpectedResponseError(
             "Every directional plan call must target the configured Router"
         )
-    if plan.kind == DirectionalPlanKind.SPLIT:
+    if plan.scope == CollateralReturnScope.DIRECTIONAL_SPLIT:
         require_split_signer(ctx)
     safe_multisend = None
     if ctx.wallet_type == "GNOSIS_SAFE":
@@ -244,7 +244,7 @@ def _prepare_submission(
             )
     return _PlanSubmission(
         plan_hash=plan.plan_hash,
-        kind=plan.kind,
+        scope=plan.scope,
         calls=[TransactionCall(to=call.to, data=call.data, value=0) for call in plan.router_calls],
         safe_multisend=safe_multisend,
     )
@@ -254,9 +254,8 @@ def build_collateral_return_submit_request(
     submission: _PlanSubmission, envelope: object
 ) -> dict[str, object]:
     body: dict[str, object] = {"plan_hash": submission.plan_hash, "envelope": envelope}
-    if submission.kind is not None:
-        # The service calls the plan kind its scope.
-        body["scope"] = submission.kind.value
+    if submission.scope is not None:
+        body["scope"] = submission.scope.value
     return body
 
 

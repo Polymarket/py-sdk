@@ -25,8 +25,8 @@ from _relayer_helpers import (
 from polymarket import (
     CollateralReturnOperationKind,
     CollateralReturnPlanResponse,
+    CollateralReturnScope,
     DirectionalCollateralReturnPlanResponse,
-    DirectionalPlanKind,
     to_market_condition_id,
 )
 from polymarket._internal.actions.relayer.directional import (
@@ -519,7 +519,7 @@ def test_plan_directional_split_scopes_the_plan_to_the_condition_event() -> None
     assert body["scope"] == "directional"
     assert body["event_id"] == _DIRECTIONAL_EVENT_ID + "000000"
     assert Decimal(body["max_pusd_input"]) == Decimal("0.000001")
-    assert plan.kind is DirectionalPlanKind.SPLIT
+    assert plan.scope is CollateralReturnScope.DIRECTIONAL_SPLIT
     assert plan.operations[0].event_id == _DIRECTIONAL_EVENT_ID
     assert plan.operations[0].kind is CollateralReturnOperationKind.SPLIT_DIRECTIONAL
     source = plan.operations[0].source_merge

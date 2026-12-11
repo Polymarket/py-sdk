@@ -22,7 +22,7 @@ from polymarket import (
     ActivityType,
     AsyncSecureClient,
     CollateralReturnOperationKind,
-    DirectionalPlanKind,
+    CollateralReturnScope,
 )
 from polymarket._internal.actions.relayer.calls import (
     decode_erc1155_balance_of_batch_result,
@@ -77,7 +77,7 @@ async def test_plan_directional_return_and_split_live(
     event_id = require_env("POLYMARKET_DCR_EVENT_ID")
 
     plan = await deposit_wallet_client.plan_collateral_return(scope="directional")
-    assert plan.kind == DirectionalPlanKind.RETURN
+    assert plan.scope == CollateralReturnScope.DIRECTIONAL
     assert plan.wallet.lower() == str(deposit_wallet_client.wallet).lower()
     assert len(plan.router_calls) == plan.operation_count
 
@@ -85,7 +85,7 @@ async def test_plan_directional_return_and_split_live(
     split = await deposit_wallet_client.plan_directional_split(
         max_spend=1, condition_id=_threshold_condition_id(event_id[:60].lower(), _LOW_LINE)
     )
-    assert split.kind == DirectionalPlanKind.SPLIT
+    assert split.scope == CollateralReturnScope.DIRECTIONAL_SPLIT
     assert len(split.router_calls) == split.operation_count
     assert 0 <= split.required_pusd_input <= 1
     assert all(

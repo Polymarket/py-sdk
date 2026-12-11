@@ -76,10 +76,10 @@ from polymarket.models.collateral_return import (
     CollateralReturnPositionAmount,
     CollateralReturnPositionSummary,
     CollateralReturnRouterCall,
+    CollateralReturnScope,
     DirectionalCollateralReturnOperation,
     DirectionalCollateralReturnPlanResponse,
     DirectionalMergeSource,
-    DirectionalPlanKind,
 )
 from polymarket.models.data import (
     Activity,
@@ -538,7 +538,7 @@ __all__ = [
     "CollateralReturnPositionAmount",
     "CollateralReturnPositionSummary",
     "CollateralReturnRouterCall",
-    "DirectionalPlanKind",
+    "CollateralReturnScope",
     "DirectionalCollateralReturnOperation",
     "DirectionalCollateralReturnPlanResponse",
     "DirectionalMergeSource",
