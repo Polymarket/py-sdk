@@ -10,6 +10,7 @@ from pydantic import (
     ValidationError,
     computed_field,
     field_validator,
+    model_validator,
 )
 
 from polymarket.models.base import BaseModel
@@ -19,6 +20,7 @@ from polymarket.models.clob._validators import (
     _parse_epoch_seconds_or_ms_timestamp,  # pyright: ignore[reportPrivateUsage]
     _parse_epoch_seconds_timestamp,  # pyright: ignore[reportPrivateUsage]
     _parse_expiration_timestamp,  # pyright: ignore[reportPrivateUsage]
+    _prefer_match_time_micro,  # pyright: ignore[reportPrivateUsage]
 )
 from polymarket.models.clob.account import (
     TradeStatus,
@@ -176,15 +178,9 @@ class UserTradePayload(BaseModel):
     timestamp: datetime | None = None
     fee_rate_bps: Decimal | None = None
     matched_at: datetime | None = Field(
-        default=None, validation_alias=AliasChoices("match_time", "matchtime")
-    )
-    matched_at_micros: str | None = Field(
         default=None,
-        validation_alias="match_time_micro",
-        description=(
-            "Match time in Unix epoch microseconds as a digit string, "
-            "or None for trades matched before microsecond match times were recorded."
-        ),
+        validation_alias=AliasChoices("match_time", "matchtime"),
+        description="Match time, with microsecond precision when available.",
     )
     updated_at: datetime | None = Field(default=None, validation_alias="last_update")
     trade_owner: str | None = None
@@ -201,6 +197,11 @@ class UserTradePayload(BaseModel):
         """Deprecated alias for :attr:`asset_id`."""
 
         return self.asset_id
+
+    @model_validator(mode="before")
+    @classmethod
+    def _use_match_time_micro(cls, data: object) -> object:
+        return _prefer_match_time_micro(data)
 
     @field_validator("side", "trader_side", mode="before")
     @classmethod

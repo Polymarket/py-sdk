@@ -110,7 +110,6 @@ def test_account_model_annotations_are_canonical() -> None:
             "fee_rate_bps": Decimal,
             "transaction_hash": str | None,
             "matched_at": datetime,
-            "matched_at_micros": str | None,
             "updated_at": datetime,
         },
         OrderFillNotification: {"timestamp": datetime},
@@ -144,7 +143,6 @@ def test_account_model_signatures_use_canonical_annotations() -> None:
             "fee_rate_bps": Decimal,
             "transaction_hash": str | None,
             "match_time": datetime,
-            "match_time_micro": str | None,
             "last_update": datetime,
         },
         OrderFillNotification: {"timestamp": datetime},
@@ -314,13 +312,11 @@ def test_clob_trade_parses_match_and_last_update() -> None:
     trade = ClobTrade.parse_response(_clob_trade_payload())
     assert trade.matched_at == datetime.fromtimestamp(1700000000, tz=UTC)
     assert trade.updated_at == datetime.fromtimestamp(1700000010, tz=UTC)
-    assert trade.matched_at_micros is None
 
 
-def test_clob_trade_preserves_match_time_micro_digits() -> None:
-    trade = ClobTrade.parse_response(_clob_trade_payload(match_time_micro="9223372036854775"))
-    assert trade.matched_at_micros == "9223372036854775"
-    assert trade.matched_at == datetime.fromtimestamp(1700000000, tz=UTC)
+def test_clob_trade_prefers_match_time_micro_for_matched_at() -> None:
+    trade = ClobTrade.parse_response(_clob_trade_payload(match_time_micro="1700000000000042"))
+    assert trade.matched_at == datetime(2023, 11, 14, 22, 13, 20, 42, tzinfo=UTC)
     assert trade.updated_at == datetime.fromtimestamp(1700000010, tz=UTC)
 
 
