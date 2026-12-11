@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.23.0](https://github.com/Polymarket/py-sdk/compare/polymarket-client-v0.22.0...polymarket-client-v0.23.0) (2026-12-11)
+
+
+### Features
+
+* **client:** support directional collateral return ([#437](https://github.com/Polymarket/py-sdk/issues/437)) ([f4b42a0](https://github.com/Polymarket/py-sdk/commit/f4b42a0c8d71d7310cfba7221e7478e6298b3423))
+* **models:** use match_time_micro for matched_at ([#454](https://github.com/Polymarket/py-sdk/issues/454)) ([a2a4329](https://github.com/Polymarket/py-sdk/commit/a2a4329a29883617cd5c73694d3640217ed8d7a3))
+
 ## [0.22.0](https://github.com/Polymarket/py-sdk/compare/polymarket-client-v0.21.0...polymarket-client-v0.22.0) (2026-12-08)
 
 
