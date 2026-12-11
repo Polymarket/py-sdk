@@ -40,6 +40,7 @@ from polymarket.types import EvmAddress
 _REQUEST_TIMEOUT = httpx.Timeout(connect=5.0, read=120.0, write=10.0, pool=5.0)
 
 _PLAN_PATH = "/v1/collateral-return/plan"
+_POSITIONS_PLAN_PATH = "/v1/positions/plan"
 _SUBMIT_PATH = "/v1/collateral-return/submit"
 _METADATA = "Collateral return"
 
@@ -72,7 +73,15 @@ def build_directional_plan_request(
     max_spend: Decimal | None = None,
     event_id: str | None = None,
 ) -> dict[str, object]:
-    body: dict[str, object] = {"wallet": wallet, "scope": scope.value}
+    if scope is CollateralReturnScope.DIRECTIONAL:
+        return {"wallet": wallet, "scope": scope.value}
+    # A split is an operation on the directional scope. The plan it returns
+    # carries the directional_split scope.
+    body: dict[str, object] = {
+        "wallet": wallet,
+        "operation": "split",
+        "scope": CollateralReturnScope.DIRECTIONAL.value,
+    }
     if max_spend is not None:
         body["max_pusd_input"] = str(max_spend)
     if event_id is not None:
@@ -159,7 +168,7 @@ async def plan_directional_split(
     body = _build_directional_split_plan_request(
         ctx, max_spend=max_spend, condition_id=condition_id
     )
-    data = await ctx.combos.post_json(_PLAN_PATH, json=body, timeout=_REQUEST_TIMEOUT)
+    data = await ctx.combos.post_json(_POSITIONS_PLAN_PATH, json=body, timeout=_REQUEST_TIMEOUT)
     return _parse_directional_plan(data, CollateralReturnScope.DIRECTIONAL_SPLIT)
 
 
@@ -172,7 +181,7 @@ def plan_directional_split_sync(
     body = _build_directional_split_plan_request(
         ctx, max_spend=max_spend, condition_id=condition_id
     )
-    data = ctx.combos.post_json(_PLAN_PATH, json=body, timeout=_REQUEST_TIMEOUT)
+    data = ctx.combos.post_json(_POSITIONS_PLAN_PATH, json=body, timeout=_REQUEST_TIMEOUT)
     return _parse_directional_plan(data, CollateralReturnScope.DIRECTIONAL_SPLIT)
 
 

@@ -79,6 +79,7 @@ from polymarket.models.collateral_return import (
     CollateralReturnScope,
     DirectionalCollateralReturnOperation,
     DirectionalCollateralReturnPlanResponse,
+    DirectionalMergeSource,
 )
 from polymarket.models.data import (
     Activity,
@@ -539,6 +540,7 @@ __all__ = [
     "CollateralReturnScope",
     "DirectionalCollateralReturnOperation",
     "DirectionalCollateralReturnPlanResponse",
+    "DirectionalMergeSource",
     "ComboActivityId",
     "ComboKnownStatus",
     "ComboStatus",

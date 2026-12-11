@@ -431,6 +431,7 @@ def test_sync_execute_self_heals_with_nonce_from_submit_error() -> None:
 
 
 _PLAN_PATH = "/v1/collateral-return/plan"
+_POSITIONS_PLAN_PATH = "/v1/positions/plan"
 _DIRECTIONAL_EVENT_ID = "0x044f3ac2e5a585735d4292855e9eb6b238000600000000000000000000"
 _OTHER_DIRECTIONAL_EVENT_ID = "0x044f3ac2e5a585735d4292855e9eb6b238000700000000000000000000"
 
@@ -469,6 +470,12 @@ def _directional_plan_payload(*, wallet: str, scope: str, **overrides: object) -
                 "amount": "1000000",
                 "pusd_out": "0",
                 "pusd_in": "1000000",
+                "source_merge": {
+                    "transaction_hash": "0x" + "ab" * 32,
+                    "log_index": 3,
+                    "original_amount": "5000000",
+                    "outstanding_amount": "2000000",
+                },
             }
         ],
         "operation_count": 1,
@@ -492,7 +499,7 @@ def test_plan_directional_split_scopes_the_plan_to_the_condition_event() -> None
             client,
             captured,
             {
-                _PLAN_PATH: _directional_plan_payload(
+                _POSITIONS_PLAN_PATH: _directional_plan_payload(
                     wallet=str(client.wallet), scope="directional_split"
                 )
             },
@@ -507,12 +514,19 @@ def test_plan_directional_split_scopes_the_plan_to_the_condition_event() -> None
 
     plan = asyncio.run(run())
     body = request_json(captured[0])
-    assert body["scope"] == "directional_split"
+    assert captured[0].url.path == _POSITIONS_PLAN_PATH
+    assert body["operation"] == "split"
+    assert body["scope"] == "directional"
     assert body["event_id"] == _DIRECTIONAL_EVENT_ID + "000000"
     assert Decimal(body["max_pusd_input"]) == Decimal("0.000001")
     assert plan.scope is CollateralReturnScope.DIRECTIONAL_SPLIT
     assert plan.operations[0].event_id == _DIRECTIONAL_EVENT_ID
     assert plan.operations[0].kind is CollateralReturnOperationKind.SPLIT_DIRECTIONAL
+    source = plan.operations[0].source_merge
+    assert source is not None
+    assert source.log_index == 3
+    assert source.original_amount == Decimal(5)
+    assert source.outstanding_amount == Decimal(2)
 
 
 @pytest.mark.parametrize(

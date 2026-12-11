@@ -20,7 +20,7 @@ from polymarket.models.types import (
     PositionId,
     validate_optional_combo_condition_id,
 )
-from polymarket.types import EvmAddress, HexString
+from polymarket.types import EvmAddress, HexString, TransactionHash
 
 
 class CollateralReturnOperationKind(StrEnum):
@@ -152,6 +152,27 @@ class CollateralReturnScope(StrEnum):
     """Spend pUSD and bucket positions to rebuild threshold positions."""
 
 
+class DirectionalMergeSource(BaseModel):
+    """The earlier directional merge that a split operation restores.
+
+    The planner infers this from the wallet's history: it attributes each split
+    to the newest earlier merges on the same event and pair of lines.
+    """
+
+    transaction_hash: TransactionHash
+    """Transaction of the original merge."""
+    log_index: int
+    """Log index of the merge in that transaction."""
+    original_amount: Decimal
+    """Size of the original merge."""
+    outstanding_amount: Decimal
+    """Part of the merge that was not yet restored when the plan was made."""
+
+    _parse_amounts = field_validator("original_amount", "outstanding_amount", mode="before")(
+        parse_e6_decimal_string
+    )
+
+
 class DirectionalCollateralReturnOperation(BaseModel):
     """One directional operation and its collateral movement."""
 
@@ -165,6 +186,8 @@ class DirectionalCollateralReturnOperation(BaseModel):
     amount: Decimal
     pusd_out: Decimal
     pusd_in: Decimal | None = None
+    source_merge: DirectionalMergeSource | None = None
+    """The earlier merge this split restores, when it restores one."""
 
     _parse_amounts = field_validator("amount", "pusd_out", "pusd_in", mode="before")(
         parse_e6_decimal_string
