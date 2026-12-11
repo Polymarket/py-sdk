@@ -42,6 +42,7 @@ _REQUEST_TIMEOUT = httpx.Timeout(connect=5.0, read=120.0, write=10.0, pool=5.0)
 _PLAN_PATH = "/v1/collateral-return/plan"
 _POSITIONS_PLAN_PATH = "/v1/positions/plan"
 _SUBMIT_PATH = "/v1/collateral-return/submit"
+_POSITIONS_SUBMIT_PATH = "/v1/positions/plan/submit"
 _METADATA = "Collateral return"
 
 _MISSING_API_KEY_MESSAGE = (
@@ -250,6 +251,11 @@ def _prepare_submission(
     )
 
 
+def _submit_path(submission: _PlanSubmission) -> str:
+    # Combo plans stay on the collateral return route.
+    return _SUBMIT_PATH if submission.scope is None else _POSITIONS_SUBMIT_PATH
+
+
 def build_collateral_return_submit_request(
     submission: _PlanSubmission, envelope: object
 ) -> dict[str, object]:
@@ -294,7 +300,7 @@ async def _submit_plan(
     )
     try:
         data = await ctx.combos.post_json(
-            _SUBMIT_PATH,
+            _submit_path(submission),
             json=build_collateral_return_submit_request(submission, envelope),
             timeout=_REQUEST_TIMEOUT,
         )
@@ -310,7 +316,7 @@ async def _submit_plan(
             deadline=_deposit_wallet_deadline(envelope),
         )
         data = await ctx.combos.post_json(
-            _SUBMIT_PATH,
+            _submit_path(submission),
             json=build_collateral_return_submit_request(submission, envelope),
             timeout=_REQUEST_TIMEOUT,
         )
@@ -328,7 +334,7 @@ def _submit_plan_sync(
     )
     try:
         data = ctx.combos.post_json(
-            _SUBMIT_PATH,
+            _submit_path(submission),
             json=build_collateral_return_submit_request(submission, envelope),
             timeout=_REQUEST_TIMEOUT,
         )
@@ -344,7 +350,7 @@ def _submit_plan_sync(
             deadline=_deposit_wallet_deadline(envelope),
         )
         data = ctx.combos.post_json(
-            _SUBMIT_PATH,
+            _submit_path(submission),
             json=build_collateral_return_submit_request(submission, envelope),
             timeout=_REQUEST_TIMEOUT,
         )

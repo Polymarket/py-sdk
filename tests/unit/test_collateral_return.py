@@ -54,6 +54,7 @@ _CONDITION_ID = "0x03" + "cd" * 30
 _EVENT_ID = "0x" + "ee" * 32
 _OTHER_WALLET = "0x1111111111111111111111111111111111111111"
 _SUBMIT_PATH = "/v1/collateral-return/submit"
+_POSITIONS_SUBMIT_PATH = "/v1/positions/plan/submit"
 _NONCE_PATH = "/v1/account/transactions/params"
 
 _SUBMIT_OK = {
@@ -635,7 +636,7 @@ def test_execute_plan_submits_every_directional_call_with_the_plan_scope() -> No
     async def run() -> None:
         client = await make_deposit_client()
         install_relayer_routes(client, [], _nonce_route(client))
-        install_combos_routes(client, submit_captured, {_SUBMIT_PATH: _SUBMIT_OK})
+        install_combos_routes(client, submit_captured, {_POSITIONS_SUBMIT_PATH: _SUBMIT_OK})
         plan = DirectionalCollateralReturnPlanResponse.parse_response(
             _directional_plan_payload(wallet=str(client.wallet), scope="directional")
         )
@@ -653,6 +654,7 @@ def test_execute_plan_submits_every_directional_call_with_the_plan_scope() -> No
             await client.close()
 
     asyncio.run(run())
+    assert submit_captured[0].url.path == _POSITIONS_SUBMIT_PATH
     body = request_json(submit_captured[0])
     assert body["plan_hash"] == _PLAN_HASH
     assert body["scope"] == "directional"
