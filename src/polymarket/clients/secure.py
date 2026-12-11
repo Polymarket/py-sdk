@@ -105,6 +105,7 @@ from polymarket._internal.actions.relayer.positions import (
     normalize_market_position_context,
     parse_market_id,
     resolve_merge_amount_from_balances,
+    resolve_position_form,
 )
 from polymarket._internal.context import SyncSecureClientContext
 from polymarket._internal.directional import (
@@ -2916,22 +2917,54 @@ class SecureClient:
         *,
         condition_id: str | None = None,
         legs: Sequence[str] | None = None,
+        above_position_id: str | None = None,
+        below_position_id: str | None = None,
         amount: int,
         metadata: str | None = None,
     ) -> SyncTransactionHandle:
-        """Split collateral into market or combo positions.
+        """Split collateral into market, combo or directional positions.
 
-        Provide exactly one of ``condition_id`` for market positions or ``legs``
-        for combo positions.
+        Provide exactly one of ``condition_id`` for market positions, ``legs``
+        for combo positions, or ``above_position_id`` with
+        ``below_position_id`` for a directional threshold pair.
+
+        A directional pair is ABOVE (YES) at a lower threshold line and BELOW
+        (NO) at a higher line of the same event. Splitting into it spends pUSD
+        and the YES position of every bucket between the two lines, and
+        requires an owner signer.
+
+        Example::
+
+            handle = client.split_position(
+                above_position_id=above_position_id,
+                below_position_id=below_position_id,
+                amount=1_000_000,
+            )
 
         Args:
-            amount: Base-units collateral amount to split.
+            amount: Base-units collateral amount to split. For a directional
+                pair, the number of pairs in six-decimal base units.
 
         Returns:
             A transaction handle. Call ``wait()`` to wait for a terminal outcome.
         """
-        if (condition_id is None) == (legs is None):
-            raise UserInputError("Provide exactly one of condition_id or legs")
+        form = resolve_position_form(
+            condition_id=condition_id,
+            legs=legs,
+            above_position_id=above_position_id,
+            below_position_id=below_position_id,
+        )
+        if form == "directional":
+            assert above_position_id is not None and below_position_id is not None
+            pair = _directional_actions.parse_split_directional_pair(
+                above_position_id=above_position_id,
+                below_position_id=below_position_id,
+                amount=amount,
+            )
+            pair_call = _directional_actions.build_split_directional_call_sync(self._ctx, pair)
+            return self._dispatch_single_call(
+                pair_call, metadata=metadata if metadata is not None else "Split directional pair"
+            )
         if legs is not None:
             if amount <= 0:
                 raise UserInputError("Split amount must be positive for combo positions")
@@ -2984,23 +3017,56 @@ class SecureClient:
         *,
         condition_id: str | None = None,
         legs: Sequence[str] | None = None,
-        amount: int | Literal["max"],
+        above_position_id: str | None = None,
+        below_position_id: str | None = None,
+        amount: int | Literal["max"] | None = None,
         metadata: str | None = None,
     ) -> SyncTransactionHandle:
-        """Merge market or combo positions back into collateral.
+        """Merge market, combo or directional positions back into collateral.
 
-        Provide exactly one of ``condition_id`` for market positions or ``legs``
-        for combo positions.
+        Provide exactly one of ``condition_id`` for market positions, ``legs``
+        for combo positions, or ``above_position_id`` with
+        ``below_position_id`` for a directional threshold pair.
+
+        A directional pair is ABOVE (YES) at a lower threshold line and BELOW
+        (NO) at a higher line of the same event. Merging it returns pUSD and
+        the YES position of every bucket between the two lines.
+
+        Example::
+
+            handle = client.merge_positions(
+                above_position_id=above_position_id,
+                below_position_id=below_position_id,
+            )
 
         Args:
             amount: Base-units position amount to merge, or ``"max"`` to merge
-                the largest available balanced amount.
+                the largest available balanced amount. Required for market
+                and combo positions. A directional pair defaults to ``"max"``,
+                the smaller of the two threshold balances.
 
         Returns:
             A transaction handle. Call ``wait()`` to wait for a terminal outcome.
         """
-        if (condition_id is None) == (legs is None):
-            raise UserInputError("Provide exactly one of condition_id or legs")
+        form = resolve_position_form(
+            condition_id=condition_id,
+            legs=legs,
+            above_position_id=above_position_id,
+            below_position_id=below_position_id,
+        )
+        if form == "directional":
+            assert above_position_id is not None and below_position_id is not None
+            pair = _directional_actions.parse_merge_directional_pair(
+                above_position_id=above_position_id,
+                below_position_id=below_position_id,
+                amount="max" if amount is None else amount,
+            )
+            pair_call = _directional_actions.build_merge_directional_call_sync(self._ctx, pair)
+            return self._dispatch_single_call(
+                pair_call, metadata=metadata if metadata is not None else "Merge directional pair"
+            )
+        if amount is None:
+            raise UserInputError("amount is required when merging by condition_id or legs")
         if legs is not None:
             canonical_legs = canonicalize_combo_legs(legs)
             combo = derive_combo_position_context(canonical_legs)
@@ -3274,7 +3340,19 @@ class SecureClient:
         )
         return self._dispatch_calls(calls, metadata=resolved_metadata)
 
-    def plan_collateral_return(self) -> CollateralReturnPlanResponse:
+    @overload
+    def plan_collateral_return(
+        self, *, scope: Literal["directional"]
+    ) -> DirectionalCollateralReturnPlanResponse: ...
+
+    @overload
+    def plan_collateral_return(
+        self, *, scope: Literal["combo"] = "combo"
+    ) -> CollateralReturnPlanResponse: ...
+
+    def plan_collateral_return(
+        self, *, scope: Literal["combo", "directional"] = "combo"
+    ) -> CollateralReturnPlanResponse | DirectionalCollateralReturnPlanResponse:
         """Plan a collateral return for the authenticated wallet.
 
         Builds an executable plan that unwinds redundant position value and
@@ -3283,11 +3361,27 @@ class SecureClient:
         ``net_pusd_out`` and ``position_summary`` — before executing it
         with :meth:`execute_plan`.
 
+        Example::
+
+            plan = client.plan_collateral_return(scope="directional")
+            if plan.router_calls:
+                client.execute_plan(plan=plan).wait()
+
+        Args:
+            scope: ``"combo"`` (the default) plans from combo positions.
+                ``"directional"`` plans from the positions held in directional
+                events; such a plan without ``router_calls`` has nothing to
+                execute.
+
         Returns:
             The collateral return plan. When ``truncated`` is True the plan
             covers only the first executable chunk; execute it, then request
             a fresh plan for the remainder.
         """
+        if scope == "directional":
+            return _combos_actions.plan_directional_collateral_return_sync(self._ctx)
+        if scope != "combo":
+            raise UserInputError('scope must be "combo" or "directional"')
         return _combos_actions.plan_collateral_return_sync(self._ctx)
 
     def execute_plan(
@@ -3295,8 +3389,7 @@ class SecureClient:
     ) -> SyncGaslessTransactionHandle:
         """Execute a plan.
 
-        Accepts the plans returned by :meth:`plan_collateral_return`,
-        :meth:`plan_directional_collateral_return` and
+        Accepts the plans returned by :meth:`plan_collateral_return` and
         :meth:`plan_directional_split`. The plan executes exactly as returned;
         nothing is recomputed client-side. A directional plan's calls are
         signed as one wallet transaction.
@@ -3340,16 +3433,6 @@ class SecureClient:
         """
         return _combos_actions.execute_collateral_return_plan_sync(self._ctx, plan=plan)
 
-    def plan_directional_collateral_return(self) -> DirectionalCollateralReturnPlanResponse:
-        """Plan a collateral return from the authenticated wallet's directional positions.
-
-        Inspect ``operations``, ``net_pusd_out`` and ``position_summary``, then
-        execute the plan with :meth:`execute_plan`. A plan
-        without ``router_calls`` has nothing to execute. When ``truncated`` is
-        True, execute and confirm the plan before requesting the next one.
-        """
-        return _combos_actions.plan_directional_collateral_return_sync(self._ctx)
-
     def plan_directional_split(
         self,
         *,
@@ -3370,66 +3453,6 @@ class SecureClient:
         """
         return _combos_actions.plan_directional_split_sync(
             self._ctx, max_spend=max_spend, condition_id=condition_id
-        )
-
-    def split_directional(
-        self,
-        *,
-        above_position_id: str,
-        below_position_id: str,
-        amount: int,
-        metadata: str | None = None,
-    ) -> SyncTransactionHandle:
-        """Split pUSD and middle-bucket YES positions into a threshold pair.
-
-        Produces ABOVE at the lower line and BELOW at the higher line of one
-        directional event, consuming pUSD and the YES position of every bucket
-        between the two lines. Requires an owner signer.
-
-        Args:
-            amount: Pairs to split in six-decimal base units.
-
-        Returns:
-            A transaction handle. Call ``wait()`` to wait for a terminal outcome.
-        """
-        pair = _directional_actions.parse_split_directional_pair(
-            above_position_id=above_position_id,
-            below_position_id=below_position_id,
-            amount=amount,
-        )
-        call = _directional_actions.build_split_directional_call_sync(self._ctx, pair)
-        return self._dispatch_single_call(
-            call, metadata=metadata if metadata is not None else "Split directional pair"
-        )
-
-    def merge_directional(
-        self,
-        *,
-        above_position_id: str,
-        below_position_id: str,
-        amount: int | Literal["max"] = "max",
-        metadata: str | None = None,
-    ) -> SyncTransactionHandle:
-        """Merge a threshold pair into pUSD and middle-bucket YES positions.
-
-        Consumes ABOVE at the lower line and BELOW at the higher line of one
-        directional event.
-
-        Args:
-            amount: Pairs to merge in six-decimal base units. The default
-                ``"max"`` merges the smaller of the two threshold balances.
-
-        Returns:
-            A transaction handle. Call ``wait()`` to wait for a terminal outcome.
-        """
-        pair = _directional_actions.parse_merge_directional_pair(
-            above_position_id=above_position_id,
-            below_position_id=below_position_id,
-            amount=amount,
-        )
-        call = _directional_actions.build_merge_directional_call_sync(self._ctx, pair)
-        return self._dispatch_single_call(
-            call, metadata=metadata if metadata is not None else "Merge directional pair"
         )
 
     def request_combo_quote(

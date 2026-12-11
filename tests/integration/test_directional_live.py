@@ -76,7 +76,7 @@ async def test_plan_directional_return_and_split_live(
     _require_staging(deposit_wallet_client)
     event_id = require_env("POLYMARKET_DCR_EVENT_ID")
 
-    plan = await deposit_wallet_client.plan_directional_collateral_return()
+    plan = await deposit_wallet_client.plan_collateral_return(scope="directional")
     assert plan.scope == CollateralReturnScope.DIRECTIONAL
     assert plan.wallet.lower() == str(deposit_wallet_client.wallet).lower()
     assert len(plan.router_calls) == plan.operation_count
@@ -112,7 +112,7 @@ async def test_directional_pair_round_trip_live(
     await (await client.split_position(condition_id=low, amount=_AMOUNT)).wait()
     await (await client.split_position(condition_id=high, amount=_AMOUNT)).wait()
 
-    merge = await client.merge_directional(above_position_id=above, below_position_id=below)
+    merge = await client.merge_positions(above_position_id=above, below_position_id=below)
     outcome = await merge.wait()
     assert await _balances(client, ids) == [0, _AMOUNT, _AMOUNT, 0]
 
@@ -138,11 +138,11 @@ async def test_directional_pair_round_trip_live(
     assert plan.router_calls
     await (await client.execute_plan(plan=plan)).wait()
     assert await _balances(client, ids) == [_AMOUNT] * 4
-    await (await client.merge_directional(above_position_id=above, below_position_id=below)).wait()
+    await (await client.merge_positions(above_position_id=above, below_position_id=below)).wait()
     assert await _balances(client, ids) == [0, _AMOUNT, _AMOUNT, 0]
 
     await (
-        await client.split_directional(
+        await client.split_position(
             above_position_id=above, below_position_id=below, amount=_AMOUNT
         )
     ).wait()

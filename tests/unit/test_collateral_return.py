@@ -546,11 +546,40 @@ def test_directional_splits_require_an_owner_signer() -> None:
             with pytest.raises(UserInputError, match="owner signer"):
                 await client.plan_directional_split(max_spend=1)
             with pytest.raises(UserInputError, match="owner signer"):
-                await client.split_directional(
+                await client.split_position(
                     above_position_id=_ABOVE_LINE_1,
                     below_position_id=_BELOW_LINE_2,
                     amount=1_000_000,
                 )
+        finally:
+            await client.close()
+
+    asyncio.run(run())
+
+
+def test_split_and_merge_accept_exactly_one_position_form() -> None:
+    async def run() -> None:
+        client = await make_deposit_client()
+        try:
+            with pytest.raises(UserInputError, match="exactly one"):
+                await client.split_position(
+                    condition_id=_threshold_condition_id(1),
+                    above_position_id=_ABOVE_LINE_1,
+                    below_position_id=_BELOW_LINE_2,
+                    amount=1,
+                )
+            with pytest.raises(UserInputError, match="exactly one"):
+                await client.merge_positions(
+                    legs=["1", "2"],
+                    above_position_id=_ABOVE_LINE_1,
+                    below_position_id=_BELOW_LINE_2,
+                )
+            with pytest.raises(UserInputError, match="both above_position_id"):
+                await client.merge_positions(above_position_id=_ABOVE_LINE_1)
+            with pytest.raises(UserInputError, match="amount is required"):
+                await client.merge_positions(condition_id=_threshold_condition_id(1))
+            with pytest.raises(UserInputError, match="scope"):
+                await client.plan_collateral_return(scope="split")  # type: ignore[call-overload]
         finally:
             await client.close()
 

@@ -231,6 +231,26 @@ def resolve_merge_amount(
     return requested
 
 
+def resolve_position_form(
+    *,
+    condition_id: str | None,
+    legs: Sequence[str] | None,
+    above_position_id: str | None,
+    below_position_id: str | None,
+) -> Literal["market", "combo", "directional"]:
+    """Return which positions a split or merge request identifies."""
+    directional = above_position_id is not None or below_position_id is not None
+    if (condition_id is not None) + (legs is not None) + directional != 1:
+        raise UserInputError(
+            "Provide exactly one of condition_id, legs, or above_position_id with below_position_id"
+        )
+    if not directional:
+        return "combo" if legs is not None else "market"
+    if above_position_id is None or below_position_id is None:
+        raise UserInputError("Provide both above_position_id and below_position_id")
+    return "directional"
+
+
 def resolve_merge_amount_from_balances(
     condition_id: str,
     balances: Sequence[int],
@@ -390,4 +410,5 @@ __all__ = [
     "resolve_binary_positions_condition_id",
     "resolve_merge_amount",
     "resolve_merge_amount_from_balances",
+    "resolve_position_form",
 ]
