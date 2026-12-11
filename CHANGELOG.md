@@ -1,5 +1,24 @@
 # Changelog
 
+## [1.0.0-rc1](https://github.com/Polymarket/py-sdk/compare/polymarket-client-v1.0.0-rc1...polymarket-client-v1.0.0-rc1) (2026-12-04)
+
+
+### ⚠ BREAKING CHANGES
+
+* **streams:** use CryptoPriceSpec, CryptoTwapPriceSpec, and EquityPriceSpec with AsyncSecureClient. Live comment events have no replacement; list_comments() remains available.
+
+### Features
+
+* **client:** bind wallets through /v1/auth/bind and allow a rebind (DEV-842) ([#427](https://github.com/Polymarket/py-sdk/issues/427)) ([3cf60f2](https://github.com/Polymarket/py-sdk/commit/3cf60f22122f25196617eb0724fdb8feb9f16c50))
+* **client:** migrate an account to its Deposit Wallet (DEV-843) ([#428](https://github.com/Polymarket/py-sdk/issues/428)) ([6c7bc39](https://github.com/Polymarket/py-sdk/commit/6c7bc397dd0ffde1fc8a105b1007feb5fea4de66))
+* **client:** send gasless requests on the session without relayer key headers ([#431](https://github.com/Polymarket/py-sdk/issues/431)) ([5dfe51c](https://github.com/Polymarket/py-sdk/commit/5dfe51ce9cf0dd7fa2cefd79932e25a9d362d78e))
+* **streams:** remove RTDS streams ([#430](https://github.com/Polymarket/py-sdk/issues/430)) ([3f2b3f5](https://github.com/Polymarket/py-sdk/commit/3f2b3f5c3aa7c4683393890f6402c2df8562047b))
+
+
+### Bug Fixes
+
+* **client:** use JSON error identifiers as fallback codes ([0119cb0](https://github.com/Polymarket/py-sdk/commit/0119cb08cc0a6f5d34bb8f2b5e7e65f07b912fff))
+
 ## [1.0.0-rc1](https://github.com/Polymarket/py-sdk/compare/polymarket-client-v0.20.1...polymarket-client-v1.0.0-rc1) (2026-11-24)
 
 
