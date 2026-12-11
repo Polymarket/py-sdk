@@ -356,7 +356,8 @@ def _collateral_return_only(
     # Collateral-return mocks answer only their own operations; other wallet
     # requests fall through to the wallet mock installed alongside them.
     def serve(request: httpx.Request) -> httpx.Response:
-        if not urlparse(str(request.url)).path.startswith("/v1/wallets/collateral-return/"):
+        path = urlparse(str(request.url)).path
+        if not path.startswith(("/v1/wallets/collateral-return/", "/v1/wallets/positions/plan")):
             return httpx.Response(404, request=request)
         return handler(request)
 

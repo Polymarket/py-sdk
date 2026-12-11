@@ -29,6 +29,7 @@ from polymarket.errors import UserInputError
 _Family = Literal["trading", "builder-rfq", "wallet"]
 
 _COLLATERAL_RETURN_SUBMIT_PATH = "/v1/collateral-return/submit"
+_POSITIONS_PLAN_SUBMIT_PATH = "/v1/positions/plan/submit"
 # A collateral-return submission is authorized over the wallet envelope it carries.
 _COLLATERAL_RETURN_ENVELOPE_PATH = "/submit"
 
@@ -171,6 +172,18 @@ _ROUTES: tuple[_Route, ...] = (
         "wallet",
     ),
     _route(
+        "POST",
+        "/v1/wallets/positions/plan",
+        "/v1/positions/plan",
+        "wallet",
+    ),
+    _route(
+        "POST",
+        "/v1/wallets/positions/plan/submit",
+        _POSITIONS_PLAN_SUBMIT_PATH,
+        "wallet",
+    ),
+    _route(
         "GET",
         "/v1/wallets/execute-params",
         "/v1/account/transactions/params",
@@ -204,7 +217,7 @@ def build_signed_operation(
         if not _signs(api_key, route.family, method):
             return None
         signing_path = _fill_path(route.signing_path, match.groups())
-        if signing_path == _COLLATERAL_RETURN_SUBMIT_PATH:
+        if signing_path in (_COLLATERAL_RETURN_SUBMIT_PATH, _POSITIONS_PLAN_SUBMIT_PATH):
             envelope = json.loads(body or "{}").get("envelope")
             return SignedOperation(
                 method=route.signing_method,
