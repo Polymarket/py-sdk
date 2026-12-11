@@ -1,3 +1,4 @@
+# pyright: reportDeprecated=false
 import asyncio
 import os
 from collections.abc import AsyncGenerator, Callable, Iterator
@@ -9,6 +10,7 @@ from _environment import (
     INTEGRATION_ENVIRONMENT_CONFIG_ENV_VAR,
     load_integration_environment,
 )
+from _sign_in_gate import install_sign_in_gate
 from dotenv import load_dotenv
 
 from polymarket import (
@@ -17,6 +19,7 @@ from polymarket import (
     BuilderApiKey,
     Environment,
     Market,
+    PlatformApiKey,
     PublicClient,
     RelayerApiKey,
 )
@@ -46,6 +49,13 @@ def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
     skip_metered = pytest.mark.skip(reason=_METERED_SKIP_REASON)
     for item in metered_items:
         item.add_marker(skip_metered)
+
+
+@pytest.fixture(scope="session", autouse=True)
+def sign_in_gate() -> Iterator[None]:
+    """Space out back-to-back sign-ins for the shared test signer."""
+    with install_sign_in_gate():
+        yield
 
 
 @pytest.fixture
@@ -112,6 +122,11 @@ def relayer_api_key(require_env: Callable[[str], str]) -> RelayerApiKey:
 
 
 @pytest.fixture
+def platform_api_key(require_env: Callable[[str], str]) -> PlatformApiKey:
+    return PlatformApiKey(require_env("POLYMARKET_PLATFORM_API_KEY"))
+
+
+@pytest.fixture
 def deposit_wallet_private_key(require_env: Callable[[str], str]) -> str:
     return require_env("POLYMARKET_PRIVATE_KEY")
 
@@ -161,13 +176,11 @@ def integration_environment() -> Environment:
 async def deposit_wallet_client(
     deposit_wallet_private_key: str,
     deposit_wallet_address: str,
-    relayer_api_key: RelayerApiKey,
     integration_environment: Environment,
 ) -> AsyncGenerator[AsyncSecureClient, None]:
     client = await AsyncSecureClient.create(
         private_key=deposit_wallet_private_key,
         wallet=deposit_wallet_address,
-        api_key=relayer_api_key,
         environment=integration_environment,
     )
     try:

@@ -69,6 +69,36 @@ async def _wait_for_order_not_visible(
     return False
 
 
+async def _wait_for_order_status(
+    client: AsyncSecureClient,
+    *,
+    order_id: str,
+    status: str,
+    attempts: int = 8,
+    delay_s: float = 0.25,
+) -> str:
+    """Poll ``get_order`` until it reports ``status``; returns the last status seen.
+
+    Order reads can trail placement and cancellation briefly, so a new order may
+    not be found yet.
+    """
+    seen = ""
+    for _ in range(attempts):
+        try:
+            order = await client.get_order(order_id=order_id)
+        except RequestRejectedError as error:
+            if error.status != 404:
+                raise
+            seen = "NOT_FOUND"
+        else:
+            assert order.id == order_id
+            seen = order.status
+            if seen == status:
+                return seen
+        await asyncio.sleep(delay_s)
+    return seen
+
+
 async def _wait_for_open_orders_empty(
     client: AsyncSecureClient,
     *,
@@ -154,7 +184,7 @@ async def test_create_limit_order_reuses_live_market_metadata(
     async def capture(request: httpx.Request) -> None:
         paths.append(request.url.path)
 
-    deposit_wallet_client._ctx.clob._client.event_hooks["request"].append(capture)
+    deposit_wallet_client._ctx.predictions._client.event_hooks["request"].append(capture)
     for _ in range(2):
         signed = await deposit_wallet_client.create_limit_order(
             token_id=token_id,
@@ -164,8 +194,8 @@ async def test_create_limit_order_reuses_live_market_metadata(
         )
         assert signed.signature.startswith("0x")
 
-    assert paths.count(f"/markets-by-token/{token_id}") == 1
-    assert paths.count(f"/clob-markets/{_market_condition_id(tradable_market)}") == 1
+    assert paths.count(f"/v1/trading/markets/token/{token_id}") == 1
+    assert paths.count(f"/v1/trading/markets/{_market_condition_id(tradable_market)}") == 1
 
 
 @pytest.mark.integration
@@ -195,15 +225,18 @@ async def test_get_order_returns_owned_order_while_live_and_after_cancellation(
     assert isinstance(placed, AcceptedOrder)
     order_id = placed.order_id
     try:
-        live_order = await deposit_wallet_client.get_order(order_id=order_id)
-        assert live_order.id == order_id
-        assert live_order.status == "LIVE"
+        status = await _wait_for_order_status(
+            deposit_wallet_client, order_id=order_id, status="LIVE"
+        )
+        assert status == "LIVE"
     finally:
-        await deposit_wallet_client.cancel_order(order_id=order_id)
+        response = await deposit_wallet_client.cancel_order(order_id=order_id)
+    assert order_id in response.canceled
 
-    canceled_order = await deposit_wallet_client.get_order(order_id=order_id)
-    assert canceled_order.id == order_id
-    assert canceled_order.status == "CANCELED"
+    status = await _wait_for_order_status(
+        deposit_wallet_client, order_id=order_id, status="CANCELED"
+    )
+    assert status == "CANCELED"
 
 
 @pytest.mark.integration

@@ -62,9 +62,9 @@ def test_retry_at_dispatch_boundary(
                 base_url="https://example.test", transport=httpx.MockTransport(handler)
             ) as http,
         ):
-            client._ctx.data.close()
+            client._ctx.predictions.close()
             client._ctx = dataclasses.replace(
-                client._ctx, data=SyncTransport(base_url="https://example.test", client=http)
+                client._ctx, predictions=SyncTransport(base_url="https://example.test", client=http)
             )
             if method == "list_trades":
                 client.list_trades().first_page()
@@ -80,9 +80,10 @@ def test_retry_at_dispatch_boundary(
                 base_url="https://example.test", transport=httpx.MockTransport(handler)
             ) as http,
         ):
-            await client._ctx.data.close()
+            await client._ctx.predictions.close()
             client._ctx = dataclasses.replace(
-                client._ctx, data=AsyncTransport(base_url="https://example.test", client=http)
+                client._ctx,
+                predictions=AsyncTransport(base_url="https://example.test", client=http),
             )
             if method == "list_trades":
                 await client.list_trades().first_page()
