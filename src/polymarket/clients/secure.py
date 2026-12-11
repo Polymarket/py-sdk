@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, Literal, Self, cast, overload
 from eth_account import Account
 from eth_account.signers.local import LocalAccount
 from eth_utils.address import to_checksum_address
+from typing_extensions import deprecated
 
 from polymarket._internal.actions import account as _account_actions
 from polymarket._internal.actions import auth as _auth_actions
@@ -2912,6 +2913,26 @@ class SecureClient:
             list(calls), metadata=metadata if metadata is not None else "Execute transaction"
         )
 
+    @overload
+    def split_position(
+        self, *, condition_id: str, amount: int, metadata: str | None = None
+    ) -> SyncTransactionHandle: ...
+
+    @overload
+    def split_position(
+        self, *, legs: Sequence[str], amount: int, metadata: str | None = None
+    ) -> SyncTransactionHandle: ...
+
+    @overload
+    def split_position(
+        self,
+        *,
+        above_position_id: str,
+        below_position_id: str,
+        amount: int,
+        metadata: str | None = None,
+    ) -> SyncTransactionHandle: ...
+
     def split_position(
         self,
         *,
@@ -3011,6 +3032,26 @@ class SecureClient:
             else f"Split {amount} positions for condition {context.condition_id}"
         )
         return self._dispatch_single_call(call, metadata=resolved_metadata)
+
+    @overload
+    def merge_positions(
+        self, *, condition_id: str, amount: int | Literal["max"], metadata: str | None = None
+    ) -> SyncTransactionHandle: ...
+
+    @overload
+    def merge_positions(
+        self, *, legs: Sequence[str], amount: int | Literal["max"], metadata: str | None = None
+    ) -> SyncTransactionHandle: ...
+
+    @overload
+    def merge_positions(
+        self,
+        *,
+        above_position_id: str,
+        below_position_id: str,
+        amount: int | Literal["max"] = "max",
+        metadata: str | None = None,
+    ) -> SyncTransactionHandle: ...
 
     def merge_positions(
         self,
@@ -3411,10 +3452,14 @@ class SecureClient:
         Raises:
             RequestRejectedError: With ``status`` 409 if the plan no longer
                 matches current wallet state; request a fresh plan and
-                execute that instead.
+                execute that instead. With ``status`` 422 if the wallet has
+                not approved the Router to spend its pUSD and positions; run
+                :meth:`setup_trading_approvals` and execute the same plan
+                again.
         """
         return _combos_actions.execute_collateral_return_plan_sync(self._ctx, plan=plan)
 
+    @deprecated("Use execute_plan(plan=plan). It takes the same argument.")
     def execute_collateral_return_plan(
         self, *, plan: CollateralReturnPlanResponse | DirectionalCollateralReturnPlanResponse
     ) -> SyncGaslessTransactionHandle:

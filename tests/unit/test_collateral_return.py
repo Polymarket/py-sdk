@@ -25,8 +25,8 @@ from _relayer_helpers import (
 from polymarket import (
     CollateralReturnOperationKind,
     CollateralReturnPlanResponse,
-    CollateralReturnScope,
     DirectionalCollateralReturnPlanResponse,
+    DirectionalPlanKind,
     to_market_condition_id,
 )
 from polymarket._internal.actions.relayer.directional import (
@@ -421,7 +421,7 @@ def test_sync_execute_self_heals_with_nonce_from_submit_error() -> None:
     install_sync_combos_handler(client, submit_handler)
     plan = CollateralReturnPlanResponse.parse_response(_plan_payload(wallet=str(client.wallet)))
     try:
-        handle = client.execute_collateral_return_plan(plan=plan)
+        handle = client.execute_plan(plan=plan)
         assert handle.transaction_id == "tx-collateral-return"
     finally:
         client.close()
@@ -519,7 +519,7 @@ def test_plan_directional_split_scopes_the_plan_to_the_condition_event() -> None
     assert body["scope"] == "directional"
     assert body["event_id"] == _DIRECTIONAL_EVENT_ID + "000000"
     assert Decimal(body["max_pusd_input"]) == Decimal("0.000001")
-    assert plan.scope is CollateralReturnScope.DIRECTIONAL_SPLIT
+    assert plan.kind is DirectionalPlanKind.SPLIT
     assert plan.operations[0].event_id == _DIRECTIONAL_EVENT_ID
     assert plan.operations[0].kind is CollateralReturnOperationKind.SPLIT_DIRECTIONAL
     source = plan.operations[0].source_merge
@@ -576,22 +576,22 @@ def test_split_and_merge_accept_exactly_one_position_form() -> None:
         client = await make_deposit_client()
         try:
             with pytest.raises(UserInputError, match="exactly one"):
-                await client.split_position(
+                await client.split_position(  # type: ignore[call-overload]
                     condition_id=_threshold_condition_id(1),
                     above_position_id=_ABOVE_LINE_1,
                     below_position_id=_BELOW_LINE_2,
                     amount=1,
                 )
             with pytest.raises(UserInputError, match="exactly one"):
-                await client.merge_positions(
+                await client.merge_positions(  # type: ignore[call-overload]
                     legs=["1", "2"],
                     above_position_id=_ABOVE_LINE_1,
                     below_position_id=_BELOW_LINE_2,
                 )
             with pytest.raises(UserInputError, match="both above_position_id"):
-                await client.merge_positions(above_position_id=_ABOVE_LINE_1)
+                await client.merge_positions(above_position_id=_ABOVE_LINE_1)  # type: ignore[call-overload]
             with pytest.raises(UserInputError, match="amount is required"):
-                await client.merge_positions(condition_id=_threshold_condition_id(1))
+                await client.merge_positions(condition_id=_threshold_condition_id(1))  # type: ignore[call-overload]
             with pytest.raises(UserInputError, match="scope"):
                 await client.plan_collateral_return(scope="split")  # type: ignore[call-overload]
         finally:

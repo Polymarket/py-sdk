@@ -22,6 +22,7 @@ from typing import (
 from eth_account import Account
 from eth_account.signers.local import LocalAccount
 from eth_utils.address import to_checksum_address
+from typing_extensions import deprecated
 
 from polymarket._internal.actions import account as _account_actions
 from polymarket._internal.actions import auth as _auth_actions
@@ -3116,6 +3117,26 @@ class AsyncSecureClient:
         handle = await submit_deposit_wallet_create(ctx, metadata="Deploy Deposit Wallet")
         await handle.wait()
 
+    @overload
+    async def split_position(
+        self, *, condition_id: str, amount: int, metadata: str | None = None
+    ) -> TransactionHandle: ...
+
+    @overload
+    async def split_position(
+        self, *, legs: Sequence[str], amount: int, metadata: str | None = None
+    ) -> TransactionHandle: ...
+
+    @overload
+    async def split_position(
+        self,
+        *,
+        above_position_id: str,
+        below_position_id: str,
+        amount: int,
+        metadata: str | None = None,
+    ) -> TransactionHandle: ...
+
     async def split_position(
         self,
         *,
@@ -3215,6 +3236,26 @@ class AsyncSecureClient:
             else f"Split {amount} positions for condition {context.condition_id}"
         )
         return await self._dispatch_single_call(call, metadata=resolved_metadata)
+
+    @overload
+    async def merge_positions(
+        self, *, condition_id: str, amount: int | Literal["max"], metadata: str | None = None
+    ) -> TransactionHandle: ...
+
+    @overload
+    async def merge_positions(
+        self, *, legs: Sequence[str], amount: int | Literal["max"], metadata: str | None = None
+    ) -> TransactionHandle: ...
+
+    @overload
+    async def merge_positions(
+        self,
+        *,
+        above_position_id: str,
+        below_position_id: str,
+        amount: int | Literal["max"] = "max",
+        metadata: str | None = None,
+    ) -> TransactionHandle: ...
 
     async def merge_positions(
         self,
@@ -3615,10 +3656,14 @@ class AsyncSecureClient:
         Raises:
             RequestRejectedError: With ``status`` 409 if the plan no longer
                 matches current wallet state; request a fresh plan and
-                execute that instead.
+                execute that instead. With ``status`` 422 if the wallet has
+                not approved the Router to spend its pUSD and positions; run
+                :meth:`setup_trading_approvals` and execute the same plan
+                again.
         """
         return await _combos_actions.execute_collateral_return_plan(self._ctx, plan=plan)
 
+    @deprecated("Use execute_plan(plan=plan). It takes the same argument.")
     async def execute_collateral_return_plan(
         self, *, plan: CollateralReturnPlanResponse | DirectionalCollateralReturnPlanResponse
     ) -> GaslessTransactionHandle:
