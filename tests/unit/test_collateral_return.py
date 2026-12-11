@@ -490,6 +490,35 @@ def _directional_plan_payload(*, wallet: str, scope: str, **overrides: object) -
     return payload
 
 
+def test_plan_directional_return_uses_the_positions_plan_route() -> None:
+    captured: list[httpx.Request] = []
+
+    async def run() -> DirectionalCollateralReturnPlanResponse:
+        client = await make_deposit_client()
+        install_combos_routes(
+            client,
+            captured,
+            {
+                _POSITIONS_PLAN_PATH: _directional_plan_payload(
+                    wallet=str(client.wallet), scope="directional"
+                )
+            },
+        )
+        try:
+            return await client.plan_collateral_return(scope="directional")
+        finally:
+            await client.close()
+
+    plan = asyncio.run(run())
+    assert captured[0].url.path == _POSITIONS_PLAN_PATH
+    assert request_json(captured[0]) == {
+        "wallet": str(plan.wallet),
+        "operation": "collateral_return",
+        "scope": "directional",
+    }
+    assert plan.scope is CollateralReturnScope.DIRECTIONAL
+
+
 def test_plan_directional_split_scopes_the_plan_to_the_condition_event() -> None:
     captured: list[httpx.Request] = []
 

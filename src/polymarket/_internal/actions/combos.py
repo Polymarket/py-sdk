@@ -74,7 +74,7 @@ def build_directional_plan_request(
     event_id: str | None = None,
 ) -> dict[str, object]:
     if scope is CollateralReturnScope.DIRECTIONAL:
-        return {"wallet": wallet, "scope": "directional"}
+        return {"wallet": wallet, "operation": "collateral_return", "scope": "directional"}
     # A split is an operation on the directional scope. The plan it returns
     # carries the directional_split scope.
     body: dict[str, object] = {
@@ -117,7 +117,7 @@ async def plan_directional_collateral_return(
     _require_supported_wallet_type(ctx.wallet_type)
     scope = CollateralReturnScope.DIRECTIONAL
     data = await ctx.combos.post_json(
-        _PLAN_PATH,
+        _POSITIONS_PLAN_PATH,
         json=build_directional_plan_request(wallet=str(ctx.wallet), scope=scope),
         timeout=_REQUEST_TIMEOUT,
     )
@@ -130,7 +130,7 @@ def plan_directional_collateral_return_sync(
     _require_supported_wallet_type(ctx.wallet_type)
     scope = CollateralReturnScope.DIRECTIONAL
     data = ctx.combos.post_json(
-        _PLAN_PATH,
+        _POSITIONS_PLAN_PATH,
         json=build_directional_plan_request(wallet=str(ctx.wallet), scope=scope),
         timeout=_REQUEST_TIMEOUT,
     )
