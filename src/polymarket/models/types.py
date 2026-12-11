@@ -3,6 +3,8 @@
 import re
 from typing import Literal, NewType, TypeAlias
 
+from polymarket.models._directional import is_directional_condition_id
+
 OrderSide: TypeAlias = Literal["BUY", "SELL"]
 
 ApiKey = NewType("ApiKey", str)
@@ -20,6 +22,7 @@ CtfConditionId = ConditionId
 EventCreatorId = NewType("EventCreatorId", str)
 EventExternalPartnerMappingId = NewType("EventExternalPartnerMappingId", int)
 EventId = NewType("EventId", str)
+DirectionalEventId = NewType("DirectionalEventId", str)
 ImageOptimizationId = NewType("ImageOptimizationId", str)
 InternalUserId = NewType("InternalUserId", str)
 MarketId = NewType("MarketId", str)
@@ -56,7 +59,9 @@ def to_market_condition_id(value: str) -> ConditionId:
     normalized = value.lower()
     if len(normalized) == 66:
         return ConditionId(normalized)
-    if len(normalized) == 64 and normalized.startswith(("0x01", "0x02")):
+    if len(normalized) == 64 and (
+        normalized.startswith(("0x01", "0x02")) or is_directional_condition_id(normalized)
+    ):
         return ConditionId(normalized + "00")
     raise TypeError("Expected a 32-byte condition ID or a 31-byte structural market ID")
 
@@ -169,6 +174,7 @@ __all__ = [
     "EventCreatorId",
     "EventExternalPartnerMappingId",
     "EventId",
+    "DirectionalEventId",
     "ImageOptimizationId",
     "InternalUserId",
     "MarketId",

@@ -55,6 +55,7 @@ _CONTRACT_FIELDS = {
     "positionManager": "position_manager",
     "autoRedeemOperator": "auto_redeem_operator",
     "safeMultisend": "safe_multisend",
+    "safeMultisendCallOnly": "safe_multisend_call_only",
     "relayHub": "relay_hub",
     "perpsDepositContract": "perps_deposit_contract",
 }

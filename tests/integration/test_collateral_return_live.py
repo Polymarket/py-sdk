@@ -64,7 +64,7 @@ async def _execute_plan(
     """
     for attempt in range(_PLAN_RETRY_ATTEMPTS):
         try:
-            return await client.execute_collateral_return_plan(plan=plan)
+            return await client.execute_plan(plan=plan)
         except RequestRejectedError as error:
             if error.status < 500 or attempt == _PLAN_RETRY_ATTEMPTS - 1:
                 raise
@@ -166,7 +166,7 @@ async def test_empty_plan_matches_contract_and_rejects_execution(
     # A plan that returns no collateral is re-validated and rejected by the
     # service at submission.
     with pytest.raises(RequestRejectedError):
-        await deposit_wallet_client.execute_collateral_return_plan(plan=plan)
+        await deposit_wallet_client.execute_plan(plan=plan)
 
 
 @pytest.mark.integration
