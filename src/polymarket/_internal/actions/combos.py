@@ -39,17 +39,17 @@ from polymarket.types import EvmAddress
 # and can take well beyond the transport's standard timeout.
 _REQUEST_TIMEOUT = httpx.Timeout(connect=5.0, read=120.0, write=10.0, pool=5.0)
 
-_PLAN_PATH = "/v1/wallets/collateral-return/plan"
-_POSITIONS_PLAN_PATH = "/v1/wallets/positions/plan"
-_SUBMIT_PATH = "/v1/wallets/collateral-return/submit"
-_POSITIONS_SUBMIT_PATH = "/v1/wallets/positions/plan/submit"
+_POSITIONS_PLAN_PATH = "/v1/positions/plan"
+_POSITIONS_SUBMIT_PATH = "/v1/positions/plan/submit"
 _METADATA = "Collateral return"
 
 
 async def plan_collateral_return(ctx: AsyncSecureClientContext) -> CollateralReturnPlanResponse:
     _require_supported_wallet_type(ctx.wallet_type)
     data = await ctx.predictions.post_json(
-        _PLAN_PATH, json={"wallet": str(ctx.wallet)}, timeout=_REQUEST_TIMEOUT
+        _POSITIONS_PLAN_PATH,
+        json={"wallet": str(ctx.wallet), "operation": "collateral_return", "scope": "combo"},
+        timeout=_REQUEST_TIMEOUT,
     )
     return CollateralReturnPlanResponse.parse_response(data)
 
@@ -57,7 +57,9 @@ async def plan_collateral_return(ctx: AsyncSecureClientContext) -> CollateralRet
 def plan_collateral_return_sync(ctx: SyncSecureClientContext) -> CollateralReturnPlanResponse:
     _require_supported_wallet_type(ctx.wallet_type)
     data = ctx.predictions.post_json(
-        _PLAN_PATH, json={"wallet": str(ctx.wallet)}, timeout=_REQUEST_TIMEOUT
+        _POSITIONS_PLAN_PATH,
+        json={"wallet": str(ctx.wallet), "operation": "collateral_return", "scope": "combo"},
+        timeout=_REQUEST_TIMEOUT,
     )
     return CollateralReturnPlanResponse.parse_response(data)
 
@@ -246,11 +248,6 @@ def _prepare_submission(
     )
 
 
-def _submit_path(submission: _PlanSubmission) -> str:
-    # Combo plans stay on the collateral return route.
-    return _SUBMIT_PATH if submission.scope is None else _POSITIONS_SUBMIT_PATH
-
-
 def build_collateral_return_submit_request(
     submission: _PlanSubmission, envelope: object
 ) -> dict[str, object]:
@@ -295,7 +292,7 @@ async def _submit_plan(
     )
     try:
         data = await ctx.predictions.post_json(
-            _submit_path(submission),
+            _POSITIONS_SUBMIT_PATH,
             json=build_collateral_return_submit_request(submission, envelope),
             timeout=_REQUEST_TIMEOUT,
         )
@@ -311,7 +308,7 @@ async def _submit_plan(
             deadline=_deposit_wallet_deadline(envelope),
         )
         data = await ctx.predictions.post_json(
-            _submit_path(submission),
+            _POSITIONS_SUBMIT_PATH,
             json=build_collateral_return_submit_request(submission, envelope),
             timeout=_REQUEST_TIMEOUT,
         )
@@ -329,7 +326,7 @@ def _submit_plan_sync(
     )
     try:
         data = ctx.predictions.post_json(
-            _submit_path(submission),
+            _POSITIONS_SUBMIT_PATH,
             json=build_collateral_return_submit_request(submission, envelope),
             timeout=_REQUEST_TIMEOUT,
         )
@@ -345,7 +342,7 @@ def _submit_plan_sync(
             deadline=_deposit_wallet_deadline(envelope),
         )
         data = ctx.predictions.post_json(
-            _submit_path(submission),
+            _POSITIONS_SUBMIT_PATH,
             json=build_collateral_return_submit_request(submission, envelope),
             timeout=_REQUEST_TIMEOUT,
         )
