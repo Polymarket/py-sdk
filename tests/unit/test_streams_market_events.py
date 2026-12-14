@@ -215,6 +215,27 @@ def test_order_book_hash_is_optional() -> None:
     assert OrderBook.model_validate({**wire, "hash": "a" * 40}).hash == "a" * 40
 
 
+def test_order_book_sequence_parses_epoch_and_seq_including_zero() -> None:
+    wire: dict[str, Any] = {
+        "market": "0xmarket",
+        "asset_id": "1",
+        "bids": [],
+        "asks": [],
+        "min_order_size": "5",
+        "tick_size": "0.01",
+        "neg_risk": False,
+    }
+
+    assert OrderBook.model_validate(wire).sequence is None
+    assert OrderBook.model_validate({**wire, "epoch": _EPOCH, "seq": 0}).sequence == (
+        OrderBookSequence(epoch=_EPOCH, value=0)
+    )
+    assert OrderBook.model_validate({**wire, "epoch": _EPOCH, "seq": "42"}).sequence == (
+        OrderBookSequence(epoch=_EPOCH, value=42)
+    )
+    assert OrderBook.model_validate({**wire, "epoch": "", "seq": 1}).sequence is None
+
+
 def test_book_sequence_reads_a_json_integer_and_ignores_the_frame_counter() -> None:
     # A frame can carry its own top-level ``sequence`` counter; only ``epoch`` and
     # ``seq`` give the book position.

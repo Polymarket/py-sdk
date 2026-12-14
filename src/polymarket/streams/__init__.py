@@ -106,6 +106,11 @@ from polymarket.streams._specs import (
     Subscription,
     UserSpec,
 )
+from polymarket.streams.book_sync import (
+    BookSyncResult,
+    BookSyncResyncReason,
+    MarketBookSync,
+)
 
 StreamEvent = MarketEvent | SportsEvent | UserEvent | PerpsMarketEvent | PriceEvent
 
@@ -115,6 +120,8 @@ __all__ = [
     "RealtimeEquityPriceSnapshot",
     "RealtimeEquityPriceUpdate",
     "EquityMarketStatus",
+    "BookSyncResult",
+    "BookSyncResyncReason",
     "CryptoPriceEvent",
     "CryptoPriceSnapshotEvent",
     "CryptoPriceSpec",
@@ -148,6 +155,7 @@ __all__ = [
     "MarketBestBidAskPayload",
     "MarketBookEvent",
     "MarketBookPayload",
+    "MarketBookSync",
     "MarketEvent",
     "MarketEventMessage",
     "MarketLastTradePriceEvent",
