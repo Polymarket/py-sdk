@@ -91,13 +91,14 @@ def test_builder_key_signs_gasless_submissions_and_relayer_key_sends_nothing() -
     assert relayer_headers == {}
 
 
-def test_collateral_return_submission_is_authorized_over_its_envelope() -> None:
+@pytest.mark.parametrize(
+    "path", ["/v1/wallets/collateral-return/submit", "/v1/positions/plan/submit"]
+)
+def test_collateral_return_submission_is_authorized_over_its_envelope(path: str) -> None:
     envelope = {"from": "0x1", "data": "0x2", "nonce": "3"}
     body = json.dumps({"plan_hash": "0xhash", "envelope": envelope}, separators=(",", ":"))
 
-    headers = build_api_key_headers(
-        BUILDER, method="POST", path="/v1/wallets/collateral-return/submit", body=body
-    )
+    headers = build_api_key_headers(BUILDER, method="POST", path=path, body=body)
 
     assert _signed_by_builder(
         headers,

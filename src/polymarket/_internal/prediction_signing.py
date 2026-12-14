@@ -173,13 +173,13 @@ _ROUTES: tuple[_Route, ...] = (
     ),
     _route(
         "POST",
-        "/v1/wallets/positions/plan",
+        "/v1/positions/plan",
         "/v1/positions/plan",
         "wallet",
     ),
     _route(
         "POST",
-        "/v1/wallets/positions/plan/submit",
+        "/v1/positions/plan/submit",
         _POSITIONS_PLAN_SUBMIT_PATH,
         "wallet",
     ),
