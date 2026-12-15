@@ -348,7 +348,9 @@ def test_subscribe_with_sports_spec_returns_sports_handle() -> None:
                 async with await client.subscribe(SportsSpec()) as stream:
                     event = await asyncio.wait_for(stream.__aiter__().__anext__(), timeout=2.0)
                     assert isinstance(event, SportsResultEvent)
-                    return event.payload.game_id
+                    game_id = event.payload.game_id
+                    assert game_id is not None
+                    return game_id
             finally:
                 await client.close()
 

@@ -116,10 +116,44 @@ def test_finished_timestamp_preserves_rejected_inputs(finished_timestamp: object
         parse_sports_event(payload)
 
 
-def test_missing_required_field_raises_validation_error() -> None:
-    payload = dict(_WIRE)
+@pytest.mark.parametrize("score", ["3-5", None])
+def test_itf_update_uses_slug_and_preserves_live_state(score: str | None) -> None:
+    live_state = {
+        "sport": "tennis",
+        "tennis": {"homePoints": "15", "awayPoints": "40", "serving": "away", "tiebreak": False},
+    }
+    wire: dict[str, object] = {
+        "slug": "itf-loutit1-falck1-2026-12-09",
+        "leagueAbbreviation": "tennis-itf",
+        "live": True,
+        "ended": False,
+        "period": "S1",
+        "liveState": live_state,
+    }
+    if score is not None:
+        wire["score"] = score
+
+    event = parse_sports_event(wire)
+
+    assert event.payload.slug == "itf-loutit1-falck1-2026-12-09"
+    assert event.payload.game_id is None
+    assert event.payload.status is None
+    assert event.payload.score == score
+    assert event.payload.live_state == live_state
+
+
+@pytest.mark.parametrize("slug", [None, "", "  "])
+def test_update_without_an_identifier_raises_validation_error(slug: str | None) -> None:
+    payload = dict(_WIRE) | {"slug": slug}
     del payload["gameId"]
-    with pytest.raises(ValidationError):
+    with pytest.raises(ValidationError, match="requires a game ID or a non-empty event slug"):
+        parse_sports_event(payload)
+
+
+def test_numeric_update_still_requires_score() -> None:
+    payload = dict(_WIRE)
+    del payload["score"]
+    with pytest.raises(ValidationError, match="numeric score updates require"):
         parse_sports_event(payload)
 
 

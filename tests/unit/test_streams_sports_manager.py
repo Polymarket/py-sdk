@@ -106,6 +106,7 @@ def test_event_broadcast_to_all_subscribers() -> None:
                 assert isinstance(e2, SportsResultEvent)
                 game1 = e1.payload.game_id
                 game2 = e2.payload.game_id
+                assert game1 is not None and game2 is not None
                 await h1.close()
                 await h2.close()
                 return game1, game2
@@ -132,6 +133,7 @@ def test_malformed_event_dropped_and_counter_increments() -> None:
                 event = await asyncio.wait_for(handle.__aiter__().__anext__(), timeout=2.0)
                 assert isinstance(event, SportsResultEvent)
                 game_id = event.payload.game_id
+                assert game_id is not None
                 await asyncio.sleep(0.05)
                 dropped = mgr.dropped_events
                 await handle.close()
