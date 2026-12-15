@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.24.0](https://github.com/Polymarket/py-sdk/compare/polymarket-client-v0.23.0...polymarket-client-v0.24.0) (2026-12-15)
+
+
+### Features
+
+* **positions:** expose typed position metadata ([#466](https://github.com/Polymarket/py-sdk/issues/466)) ([90143cf](https://github.com/Polymarket/py-sdk/commit/90143cf874574236dc426dbb757990b3954547a0))
+
 ## [0.23.0](https://github.com/Polymarket/py-sdk/compare/polymarket-client-v0.22.0...polymarket-client-v0.23.0) (2026-12-11)
 
 
