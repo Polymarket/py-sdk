@@ -18,6 +18,7 @@ class TokenModule(StrEnum):
     BINARY = "binary"
     NEG_RISK = "neg_risk"
     COMBO = "combo"
+    DIRECTIONAL = "directional"
 
 
 class TokenReference(BaseModel):
