@@ -3,9 +3,9 @@ from __future__ import annotations
 from collections.abc import Sequence
 from datetime import datetime
 from decimal import Decimal
-from typing import Any, Literal
+from typing import Any, Literal, cast
 
-from pydantic import AliasChoices, Field, computed_field, field_validator
+from pydantic import AliasChoices, Field, computed_field, field_validator, model_validator
 
 from polymarket._frames_bridge import frames_func as _frames_func
 from polymarket.models._validators import parse_decimal_string
@@ -17,6 +17,51 @@ from polymarket.models.clob._validators import (
 from polymarket.models.types import ClobAssetId, ConditionId
 
 _DecimalMode = Literal["decimal", "float"]
+
+
+class OrderBookSequence(BaseModel):
+    """Position of an order book update in its update stream.
+
+    Each level update advances ``value`` by one within the same ``epoch``. A book
+    snapshot reports the latest ``value`` it reflects, or ``0`` before the first
+    level update. A different ``epoch`` or a skipped ``value`` means updates were
+    missed; resubscribe to get a fresh snapshot.
+
+    Both outcome tokens of a market share one counter, so a level update carries
+    the same ``value`` on each token's book. Track the sequence per asset. The
+    first snapshot after subscribing may not carry a sequence; start checking from
+    the first one that does.
+    """
+
+    epoch: str
+    """Identifier of the update stream. A new epoch restarts the counter."""
+    value: int
+    """Number of level updates in the stream up to and including this one."""
+
+
+def _parse_sequence_value(value: object) -> int | None:
+    if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
+        return value
+    if isinstance(value, str) and value.isascii() and value.isdigit():
+        return int(value)
+    return None
+
+
+def _lift_order_book_sequence(data: object) -> object:
+    if not isinstance(data, dict):
+        return data
+    fields = dict(cast(dict[str, object], data))
+    # A frame can carry its own top-level ``sequence`` counter; only ``epoch`` and
+    # ``seq`` give the book position.
+    if not isinstance(fields.get("sequence"), (dict, OrderBookSequence)):
+        fields.pop("sequence", None)
+    epoch = fields.pop("epoch", None)
+    value = _parse_sequence_value(fields.pop("seq", None))
+    # The sequence is optional metadata: a malformed or missing field leaves it
+    # ``None`` instead of failing the book or price change that carries it.
+    if isinstance(epoch, str) and epoch and value is not None:
+        fields["sequence"] = {"epoch": epoch, "value": value}
+    return fields
 
 
 class OrderBookLevel(BaseModel):
@@ -51,6 +96,8 @@ class OrderBook(BaseModel):
     """Legacy book hash, ``None`` when the venue does not provide one. To detect
     missed updates on the market stream, use the ``sequence`` of book events and
     price changes."""
+    sequence: OrderBookSequence | None = None
+    """Position of this snapshot in the book's update stream, when provided."""
 
     @computed_field
     @property
@@ -58,6 +105,11 @@ class OrderBook(BaseModel):
         """Deprecated alias for :attr:`asset_id`."""
 
         return self.asset_id
+
+    @model_validator(mode="before")
+    @classmethod
+    def _lift_sequence(cls, data: object) -> object:
+        return _lift_order_book_sequence(data)
 
     @field_validator("timestamp", mode="before")
     @classmethod
@@ -125,4 +177,4 @@ class OrderBook(BaseModel):
         return _frames_func("to_polars")(self, explode=explode)
 
 
-__all__ = ["OrderBook", "OrderBookLevel"]
+__all__ = ["OrderBook", "OrderBookLevel", "OrderBookSequence"]
