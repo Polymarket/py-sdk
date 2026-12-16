@@ -11,6 +11,9 @@ jobs:
   integration:
     name: Integration tests
     runs-on: arc-public-runner-set-euw1
+    env:
+      UV_INDEX_CHAINGUARD_USERNAME: ${{ secrets.CHAINGUARD_PY_USERNAME }}
+      UV_INDEX_CHAINGUARD_PASSWORD: ${{ secrets.CHAINGUARD_PY_PASSWORD }}
 
     steps:
       - name: Checkout

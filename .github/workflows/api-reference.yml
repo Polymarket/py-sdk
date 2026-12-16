@@ -10,6 +10,9 @@ jobs:
   build:
     name: Build Sphinx artifact
     runs-on: ubuntu-latest
+    env:
+      UV_INDEX_CHAINGUARD_USERNAME: ${{ secrets.CHAINGUARD_PY_USERNAME }}
+      UV_INDEX_CHAINGUARD_PASSWORD: ${{ secrets.CHAINGUARD_PY_PASSWORD }}
 
     steps:
       - name: Checkout
