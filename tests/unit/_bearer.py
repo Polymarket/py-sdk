@@ -11,8 +11,9 @@ from collections.abc import Awaitable, Callable
 from eth_account import Account
 
 from polymarket import BearerCredentials
-from polymarket._internal.actions.identity import IssuedTokens
+from polymarket._internal.actions.identity import IssuedTokens, SessionIdentity
 from polymarket._internal.auth_session import AsyncAuthSession
+from polymarket.types import EvmAddress
 
 TEST_TRADING_IDENTITY = "test-key"
 
@@ -61,17 +62,22 @@ def async_test_session(
 ) -> AsyncAuthSession:
     """An offline session. Renewal issues fresh tokens for the same identity unless overridden."""
 
+    signer = EvmAddress(Account.from_key(private_key).address)
+    identity = SessionIdentity(signer, signer, "EOA", TEST_TRADING_IDENTITY)
+
     async def issue_fresh(current: BearerCredentials) -> IssuedTokens:
         renewed = bearer_credentials_for(
             private_key, expires_in=3600, refresh_token=current.refresh_token
         )
         return IssuedTokens(
+            identity=identity,
             access_token=renewed.access_token,
             refresh_token=renewed.refresh_token,
             expires_in=3600,
         )
 
     return AsyncAuthSession(
+        identity=identity,
         credentials=bearer_credentials_for(private_key, expires_in=expires_in),
         expires_in=expires_in,
         refresh=renew or issue_fresh,

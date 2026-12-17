@@ -17,12 +17,14 @@ from eth_account.signers.local import LocalAccount
 from eth_utils.address import is_hex_address, to_checksum_address
 
 from polymarket._internal.hmac import build_hmac_signature
+from polymarket._internal.wallet import WalletType, stated_wallet_type
 from polymarket.auth import BearerCredentials, PlatformApiKey
 from polymarket.clients._transport import (
     AsyncTransport,
     HeaderResolver,
     SyncHeaderResolver,
     SyncTransport,
+    is_invalid_refresh_token,
 )
 from polymarket.errors import (
     RequestRejectedError,
@@ -39,6 +41,7 @@ LOGIN_PATH = "/v1/auth/login"
 MIGRATE_PATH = "/v1/auth/migrate"
 REFRESH_PATH = "/v1/auth/refresh"
 BIND_PATH = "/v1/auth/bind"
+SESSION_PATH = "/v1/auth/session"
 LOGOUT_PATH = "/v1/auth/logout"
 
 # Saved L2 credentials prove ownership with an HMAC over this canonical request.
@@ -59,8 +62,22 @@ _CLOB_AUTH_FIELDS = (
     {"name": "message", "type": "string"},
 )
 _MAX_NONCE = 2**32 - 1
-# Session renewal and logout use session credentials only.
-_SESSION_ONLY_PATHS = frozenset({REFRESH_PATH, LOGOUT_PATH})
+# These authenticated operations use the existing session’s attribution.
+_SESSION_ONLY_PATHS = frozenset({SESSION_PATH, BIND_PATH, REFRESH_PATH, LOGOUT_PATH})
+
+
+@dataclass(frozen=True, slots=True)
+class SessionIdentity:
+    signer: EvmAddress
+    wallet: EvmAddress | None
+    wallet_type: WalletType | None
+    clob_api_key: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class SessionMetadata:
+    identity: SessionIdentity
+    expires_in: int
 
 
 @dataclass(frozen=True, slots=True)
@@ -70,6 +87,7 @@ class IssuedTokens:
     access_token: str
     refresh_token: str
     expires_in: int
+    identity: SessionIdentity
 
     @property
     def credentials(self) -> BearerCredentials:
@@ -78,10 +96,9 @@ class IssuedTokens:
 
 @dataclass(frozen=True, slots=True)
 class AccessTokenGrant:
-    """A new access token for an existing session; the refresh token does not change."""
-
     access_token: str
     expires_in: int
+    identity: SessionIdentity
 
 
 @dataclass(frozen=True, slots=True)
@@ -278,10 +295,6 @@ def build_refresh_request(credentials: BearerCredentials) -> dict[str, object]:
     return {"refresh_token": credentials.refresh_token}
 
 
-def build_upgrade_request(wallet: str) -> dict[str, object]:
-    return {"wallet": wallet}
-
-
 def build_bearer_headers(access_token: str) -> dict[str, str]:
     return {"Authorization": f"Bearer {access_token}"}
 
@@ -303,8 +316,94 @@ def parse_issued_tokens(data: object) -> IssuedTokens:
     return IssuedTokens(
         access_token=cast(str, access_token),
         refresh_token=cast(str, refresh_token),
+        identity=parse_session_identity(payload.get("identity")),
         expires_in=cast(int, expires_in),
     )
+
+
+def parse_session_identity(data: object) -> SessionIdentity:
+    invalid = UnexpectedResponseError("The session identity is malformed.")
+    payload = _as_object(data, invalid)
+    signer = _parse_address(payload.get("signer"))
+    wallet = _parse_address(payload.get("wallet"))
+    wallet_type = stated_wallet_type(payload.get("signatureType"))
+    key = payload.get("clobApiKey")
+    if (
+        signer is None
+        or ("wallet" in payload or "signatureType" in payload)
+        and (wallet is None or wallet_type is None)
+        or (key is not None and not isinstance(key, str))
+    ):
+        raise invalid
+    return SessionIdentity(signer, wallet, wallet_type, key)
+
+
+def parse_session_metadata(data: object) -> SessionMetadata:
+    invalid = UnexpectedResponseError("The session response is malformed.")
+    payload = _as_object(data, invalid)
+    expiry = payload.get("expiresIn")
+    if not _is_positive_int(expiry):
+        raise invalid
+    return SessionMetadata(parse_session_identity(payload.get("identity")), cast(int, expiry))
+
+
+def require_bound_wallet(
+    identity: SessionIdentity, *, signer: str, wallet: str | None
+) -> EvmAddress:
+    if identity.signer.lower() != signer.lower():
+        raise UserInputError("The saved credentials belong to a different signer.")
+    if identity.wallet is None:
+        raise UserInputError("The saved credentials are not bound to a wallet.")
+    if wallet is not None and wallet.lower() != identity.wallet.lower():
+        raise UserInputError(
+            f"The saved credentials are bound to wallet {identity.wallet}. "
+            "Omit wallet or pass that wallet."
+        )
+    return identity.wallet
+
+
+def restore_session_sync(
+    auth: SyncTransport,
+    credentials: BearerCredentials,
+) -> tuple[BearerCredentials, SessionMetadata]:
+    try:
+        data = auth.get_json(SESSION_PATH, headers=build_bearer_headers(credentials.access_token))
+    except RequestRejectedError as access_error:
+        if access_error.status != 401 or access_error.code != "expired_access_token":
+            raise
+        try:
+            renewed = refresh_session_sync(auth, credentials)
+        except RequestRejectedError as refresh_error:
+            if is_invalid_refresh_token(refresh_error):
+                raise access_error from None
+            raise
+        credentials = renewed.credentials
+        data = auth.get_json(SESSION_PATH, headers=build_bearer_headers(credentials.access_token))
+    return credentials, parse_session_metadata(data)
+
+
+async def restore_session(
+    auth: AsyncTransport,
+    credentials: BearerCredentials,
+) -> tuple[BearerCredentials, SessionMetadata]:
+    try:
+        data = await auth.get_json(
+            SESSION_PATH, headers=build_bearer_headers(credentials.access_token)
+        )
+    except RequestRejectedError as access_error:
+        if access_error.status != 401 or access_error.code != "expired_access_token":
+            raise
+        try:
+            renewed = await refresh_session(auth, credentials)
+        except RequestRejectedError as refresh_error:
+            if is_invalid_refresh_token(refresh_error):
+                raise access_error from None
+            raise
+        credentials = renewed.credentials
+        data = await auth.get_json(
+            SESSION_PATH, headers=build_bearer_headers(credentials.access_token)
+        )
+    return credentials, parse_session_metadata(data)
 
 
 def parse_access_token_grant(data: object) -> AccessTokenGrant:
@@ -314,7 +413,11 @@ def parse_access_token_grant(data: object) -> AccessTokenGrant:
     expires_in = payload.get("expiresIn")
     if not _is_nonempty_str(access_token) or not _is_positive_int(expires_in):
         raise invalid
-    return AccessTokenGrant(access_token=cast(str, access_token), expires_in=cast(int, expires_in))
+    return AccessTokenGrant(
+        access_token=cast(str, access_token),
+        expires_in=cast(int, expires_in),
+        identity=parse_session_identity(payload.get("identity")),
+    )
 
 
 def parse_access_token_claims(access_token: str) -> AccessTokenClaims:
@@ -325,48 +428,11 @@ def parse_access_token_claims(access_token: str) -> AccessTokenClaims:
     return claims
 
 
-def parse_issued_claims(access_token: str) -> AccessTokenClaims:
-    """Decode claims from an access token issued by the server."""
-    claims = _decode_claims(access_token)
-    if claims is None:
-        raise UnexpectedResponseError(
-            "The server issued an access token with invalid session metadata."
-        )
-    return claims
-
-
-def same_session_identity(a: AccessTokenClaims, b: AccessTokenClaims) -> bool:
-    return (
-        a.sub.lower() == b.sub.lower()
-        and a.client_id == b.client_id
-        and _lower(a.wallet) == _lower(b.wallet)
-        and a.signature_type == b.signature_type
-        and a.clob_api_key == b.clob_api_key
-    )
-
-
-def trading_identity(claims: AccessTokenClaims) -> str:
+def trading_identity(identity: SessionIdentity) -> str:
     """Return the order owner for a session."""
-    if not claims.clob_api_key:
+    if not identity.clob_api_key:
         raise UserInputError("This session has no trading identity. Sign in again to place orders.")
-    return claims.clob_api_key
-
-
-def issued_for(tokens: IssuedTokens, *, signer: str, wallet: str | None) -> bool:
-    """Whether a login or migration issued a session for the requested signer and wallet.
-
-    Without a requested wallet, only the signer is checked.
-    """
-    claims = _decode_claims(tokens.access_token)
-    if claims is None or claims.sub.lower() != signer.lower():
-        return False
-    return wallet is None or (claims.wallet is not None and claims.wallet.lower() == wallet.lower())
-
-
-def issued_wallet(tokens: IssuedTokens) -> str | None:
-    """Wallet that an issued session is bound to, if the token carries one."""
-    claims = _decode_claims(tokens.access_token)
-    return None if claims is None else claims.wallet
+    return identity.clob_api_key
 
 
 def _raise_unusable_wallet(error: RequestRejectedError, *, wallet: str | None) -> None:
@@ -475,25 +541,21 @@ async def refresh_session(auth: AsyncTransport, credentials: BearerCredentials) 
     )
 
 
-def upgrade_session_sync(
-    auth: SyncTransport, *, access_token: str, wallet: str
-) -> AccessTokenGrant:
+def bind_session_sync(auth: SyncTransport, *, access_token: str, wallet: str) -> AccessTokenGrant:
     return parse_access_token_grant(
         auth.post_json(
             BIND_PATH,
-            json=build_upgrade_request(wallet),
+            json={"wallet": wallet},
             headers=build_bearer_headers(access_token),
         )
     )
 
 
-async def upgrade_session(
-    auth: AsyncTransport, *, access_token: str, wallet: str
-) -> AccessTokenGrant:
+async def bind_session(auth: AsyncTransport, *, access_token: str, wallet: str) -> AccessTokenGrant:
     return parse_access_token_grant(
         await auth.post_json(
             BIND_PATH,
-            json=build_upgrade_request(wallet),
+            json={"wallet": wallet},
             headers=build_bearer_headers(access_token),
         )
     )
@@ -625,13 +687,18 @@ def _is_iso_datetime(value: str) -> bool:
     return True
 
 
-def _lower(value: str | None) -> str | None:
-    return None if value is None else value.lower()
-
-
 __all__ = [
     "AUTH_PATH_PREFIX",
+    "SESSION_PATH",
     "BIND_PATH",
+    "AccessTokenGrant",
+    "bind_session",
+    "bind_session_sync",
+    "SessionIdentity",
+    "SessionMetadata",
+    "restore_session",
+    "restore_session_sync",
+    "require_bound_wallet",
     "CHALLENGE_PATH",
     "LOGIN_PATH",
     "LOGOUT_PATH",
@@ -639,7 +706,6 @@ __all__ = [
     "REFRESH_PATH",
     "_MIGRATION_PROOF_PATH",
     "AccessTokenClaims",
-    "AccessTokenGrant",
     "IssuedTokens",
     "OwnershipChallenge",
     "build_bearer_headers",
@@ -648,19 +714,14 @@ __all__ = [
     "build_migrate_request",
     "build_platform_api_key_headers",
     "build_refresh_request",
-    "build_upgrade_request",
     "checksum_wallet",
     "issue_login_session",
     "issue_login_session_sync",
     "issue_migrated_session",
     "issue_migrated_session_sync",
-    "issued_for",
-    "issued_wallet",
     "make_platform_header_resolver",
     "make_platform_header_resolver_sync",
     "parse_access_token_claims",
-    "parse_access_token_grant",
-    "parse_issued_claims",
     "parse_issued_tokens",
     "parse_ownership_challenge",
     "refresh_session",
@@ -669,10 +730,7 @@ __all__ = [
     "request_ownership_challenge_sync",
     "revoke_session",
     "revoke_session_sync",
-    "same_session_identity",
     "sign_ownership_challenge",
     "signer_from_private_key",
     "trading_identity",
-    "upgrade_session",
-    "upgrade_session_sync",
 ]

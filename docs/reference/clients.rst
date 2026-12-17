@@ -41,7 +41,7 @@ saved ``ApiKeyCreds`` are exchanged for a new session.
 Save ``client.credentials`` after creation, and every pair passed to
 ``on_credentials_changed``, to restore the session later. Both tokens are
 secrets. The client renews its session before the access token expires, also
-while it is idle. Call ``refresh_credentials()`` to renew on your own schedule.
+while it is idle.
 
 Saved credentials stop working after ``end_authentication()`` or when the
 session expires without renewal. Creating a client from them then raises
@@ -59,8 +59,8 @@ session expires without renewal. Creating a client from them then raises
                credentials=saved,
                on_credentials_changed=save_credentials,
            )
-       except RequestRejectedError:
-           if saved is None:
+       except RequestRejectedError as error:
+           if saved is None or error.code not in {"invalid_access_token", "expired_access_token"}:
                raise
            return SecureClient.create(
                private_key=private_key, on_credentials_changed=save_credentials

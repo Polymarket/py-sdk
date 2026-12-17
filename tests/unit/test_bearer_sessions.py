@@ -2,7 +2,6 @@
 
 # pyright: reportPrivateUsage=false
 import asyncio
-import threading
 import time
 from typing import Any
 
@@ -15,7 +14,7 @@ from eth_account import Account
 from polymarket import (
     AsyncSecureClient,
     BearerCredentials,
-    PublicClient,
+    PlatformApiKey,
     SecureClient,
 )
 from polymarket._internal.environment import PRODUCTION_CONFIG
@@ -33,18 +32,21 @@ def _token(*, wallet: str | None = SIGNER, lifetime: int = 900) -> str:
     )
 
 
-def _issued(access_token: str, refresh_token: str = "refresh") -> dict[str, Any]:
+def _issued(
+    access_token: str, refresh_token: str = "refresh", wallet: str = SIGNER
+) -> dict[str, Any]:
     return {
         "accessToken": access_token,
         "refreshToken": refresh_token,
         "expiresIn": 900,
         "refreshExpiresIn": 604800,
+        "identity": {
+            "signer": SIGNER,
+            "wallet": wallet,
+            "signatureType": 0,
+            "clobApiKey": "trading-key",
+        },
     }
-
-
-def _granted(access_token: str) -> dict[str, Any]:
-    """Answer a wallet bind: a new access token without a refresh token."""
-    return {"accessToken": access_token, "expiresIn": 900}
 
 
 def _challenge() -> dict[str, Any]:
@@ -95,24 +97,13 @@ def _ok(payload: object) -> httpx.Response:
     return httpx.Response(200, json=payload)
 
 
-def test_login_rejects_a_session_issued_for_another_wallet() -> None:
-    with respx.mock(assert_all_called=True) as router:
-        _route(router, "POST", f"{AUTH}/v1/auth/challenge", _ok(_challenge()))
-        _route(router, "POST", f"{AUTH}/v1/auth/login", _ok(_issued(_token(wallet=OTHER_WALLET))))
-
-        with PublicClient() as client, pytest.raises(UnexpectedResponseError):
-            client.login(private_key=PRIVATE_KEY, wallet=SIGNER)
-
-
-def test_saved_session_for_another_wallet_is_rejected_before_any_request() -> None:
+def test_saved_session_for_another_wallet_is_rejected_after_lookup() -> None:
     saved = BearerCredentials(access_token=_token(), refresh_token="saved-refresh")
-    with (
-        respx.mock(assert_all_called=False) as router,
-        pytest.raises(UserInputError, match="bound to wallet"),
-    ):
-        SecureClient.create(private_key=PRIVATE_KEY, wallet=OTHER_WALLET, credentials=saved)
-
-    assert not router.calls
+    with respx.mock(assert_all_called=True) as router:
+        lookup = _route(router, "GET", f"{AUTH}/v1/auth/session", _ok(_issued(saved.access_token)))
+        with pytest.raises(UserInputError, match="bound to wallet"):
+            SecureClient.create(private_key=PRIVATE_KEY, wallet=OTHER_WALLET, credentials=saved)
+    assert len(lookup) == 1
 
 
 def test_failed_creation_ends_the_new_session_without_reporting_it() -> None:
@@ -120,7 +111,12 @@ def test_failed_creation_ends_the_new_session_without_reporting_it() -> None:
     changes: list[BearerCredentials] = []
     with respx.mock(assert_all_called=True) as router:
         _route(router, "POST", f"{AUTH}/v1/auth/challenge", _ok(_challenge()))
-        _route(router, "POST", f"{AUTH}/v1/auth/login", _ok(_issued(issued_elsewhere)))
+        _route(
+            router,
+            "POST",
+            f"{AUTH}/v1/auth/login",
+            _ok(_issued(issued_elsewhere, wallet=OTHER_WALLET)),
+        )
         logout = _route(router, "POST", f"{AUTH}/v1/auth/logout", httpx.Response(204))
 
         with pytest.raises(UnexpectedResponseError, match="does not match"):
@@ -174,226 +170,167 @@ def test_a_second_expired_token_rejection_is_not_replayed() -> None:
     assert len(status) == 2
 
 
-def test_closing_the_original_client_after_an_upgrade_keeps_the_upgraded_session() -> None:
-    saved = BearerCredentials(access_token=_token(wallet=None), refresh_token="refresh")
+@pytest.mark.parametrize("async_client", [False, True], ids=["sync", "async"])
+@pytest.mark.parametrize("expired", [False, True], ids=["valid", "expired"])
+def test_restore_uses_server_identity_and_only_renews_expired_credentials(
+    async_client: bool, expired: bool
+) -> None:
+    saved = BearerCredentials(access_token="saved-access", refresh_token="saved-refresh")
+    renewed = BearerCredentials(access_token="new-access", refresh_token="new-refresh")
+    changes: list[BearerCredentials] = []
+    key = PlatformApiKey("test-platform-key")
+    metadata = {
+        "identity": {"signer": SIGNER, "wallet": OTHER_WALLET, "signatureType": 2},
+        "expiresIn": 600,
+    }
     with respx.mock(assert_all_called=True) as router:
-        _route(router, "POST", f"{AUTH}/v1/auth/bind", _ok(_granted(_token())))
-        _route(router, "GET", f"{AUTH}/v1/me/trading-status", _ok({"closed_only": False}))
-        _route(router, "POST", f"{AUTH}/v1/auth/refresh", _ok(_issued(_token())))
+        responses = [httpx.Response(401, json={"code": "expired_access_token"})] if expired else []
+        lookup = _route(router, "GET", f"{AUTH}/v1/auth/session", *responses, _ok(metadata))
+        refresh: list[httpx.Request] = []
+        if expired:
+            refresh = _route(
+                router,
+                "POST",
+                f"{AUTH}/v1/auth/refresh",
+                _ok({**_issued(renewed.access_token, renewed.refresh_token), **metadata}),
+            )
+        router.get(path="/v1/wallets/deployed").mock(return_value=_ok({"deployed": True}))
+        if async_client:
 
-        with SecureClient._create(
-            private_key=PRIVATE_KEY,
-            credentials=saved,
-            validate_credentials=False,
-            wallet_setup=False,
-        ) as onboarding:
-            client = onboarding.upgrade_credentials(wallet=SIGNER)
+            async def run() -> None:
+                async with await AsyncSecureClient.create(
+                    private_key=PRIVATE_KEY,
+                    credentials=saved,
+                    platform_api_key=key,
+                    on_credentials_changed=changes.append,
+                ) as client:
+                    assert client.wallet.lower() == OTHER_WALLET.lower()
+                    assert client.wallet_type == "GNOSIS_SAFE"
+                    assert client.credentials == (renewed if expired else saved)
 
-        with client:
-            assert client.get_closed_only_mode() is False
-            client.refresh_credentials()
-        with pytest.raises(RuntimeError, match="upgrade_credentials"):
-            _ = onboarding.credentials
+            asyncio.run(run())
+        else:
+            with SecureClient.create(
+                private_key=PRIVATE_KEY,
+                credentials=saved,
+                platform_api_key=key,
+                on_credentials_changed=changes.append,
+            ) as client:
+                assert client.wallet.lower() == OTHER_WALLET.lower()
+                assert client.wallet_type == "GNOSIS_SAFE"
+                assert client.credentials == (renewed if expired else saved)
+    assert changes == ([renewed] if expired else [])
+    assert [r.headers["Authorization"] for r in lookup] == ["Bearer saved-access"] + (
+        ["Bearer new-access"] if expired else []
+    )
+    assert all("X-API-Key" not in request.headers for request in [*lookup, *refresh])
 
 
-def test_closing_the_original_async_client_after_an_upgrade_keeps_the_upgraded_session() -> None:
-    saved = BearerCredentials(access_token=_token(wallet=None), refresh_token="refresh")
-
-    async def run() -> None:
-        async with await AsyncSecureClient._create(
-            private_key=PRIVATE_KEY,
-            credentials=saved,
-            validate_credentials=False,
-            wallet_setup=False,
-        ) as onboarding:
-            client = await onboarding.upgrade_credentials(wallet=SIGNER)
-
-        async with client:
-            assert await client.get_closed_only_mode() is False
-            await client.refresh_credentials()
-        with pytest.raises(RuntimeError, match="upgrade_credentials"):
-            _ = onboarding.credentials
-
+@pytest.mark.parametrize("async_client", [False, True], ids=["sync", "async"])
+@pytest.mark.parametrize(
+    ("status", "code", "expected"),
+    [
+        (401, "invalid_refresh_token", "expired_access_token"),
+        (503, "service_unavailable", "service_unavailable"),
+    ],
+)
+def test_restore_exposes_the_initiating_rejection_or_refresh_outage(
+    async_client: bool, status: int, code: str, expected: str
+) -> None:
+    saved = BearerCredentials(access_token="saved-access", refresh_token="saved-refresh")
     with respx.mock(assert_all_called=True) as router:
-        _route(router, "POST", f"{AUTH}/v1/auth/bind", _ok(_granted(_token())))
-        _route(router, "GET", f"{AUTH}/v1/me/trading-status", _ok({"closed_only": False}))
-        _route(router, "POST", f"{AUTH}/v1/auth/refresh", _ok(_issued(_token())))
-        asyncio.run(run())
+        lookup = _route(
+            router,
+            "GET",
+            f"{AUTH}/v1/auth/session",
+            httpx.Response(401, json={"code": "expired_access_token"}),
+        )
+        refresh = _route(
+            router, "POST", f"{AUTH}/v1/auth/refresh", httpx.Response(status, json={"code": code})
+        )
+        with pytest.raises(RequestRejectedError) as raised:
+            if async_client:
+                asyncio.run(AsyncSecureClient.create(private_key=PRIVATE_KEY, credentials=saved))
+            else:
+                SecureClient.create(private_key=PRIVATE_KEY, credentials=saved)
+        assert raised.value.code == expected
+        assert len(lookup) == len(refresh) == 1
 
 
-def test_upgrading_a_bound_session_rebinds_it_to_another_wallet() -> None:
-    saved = BearerCredentials(access_token=_token(wallet=OTHER_WALLET), refresh_token="refresh")
-    bound = _token(wallet=SIGNER)
+@pytest.mark.parametrize(
+    "identity",
+    [{"signer": SIGNER}, {"signer": OTHER_WALLET, "wallet": OTHER_WALLET, "signatureType": 0}],
+)
+def test_restore_rejects_a_session_without_a_wallet_or_for_another_signer(
+    identity: dict[str, object],
+) -> None:
     with respx.mock(assert_all_called=True) as router:
-        binds = _route(router, "POST", f"{AUTH}/v1/auth/bind", _ok(_granted(bound)))
-
-        with SecureClient._create(
-            private_key=PRIVATE_KEY,
-            credentials=saved,
-            validate_credentials=False,
-            wallet_setup=False,
-        ) as onboarding:
-            client = onboarding.upgrade_credentials(wallet=SIGNER)
-
-        with client:
-            assert client.credentials == BearerCredentials(
-                access_token=bound, refresh_token="refresh"
+        _route(
+            router, "GET", f"{AUTH}/v1/auth/session", _ok({"identity": identity, "expiresIn": 900})
+        )
+        with pytest.raises(UserInputError):
+            SecureClient.create(
+                private_key=PRIVATE_KEY,
+                credentials=BearerCredentials(access_token="opaque", refresh_token="refresh"),
             )
 
-    assert len(binds) == 1
+
+@pytest.mark.parametrize("operation", ["read", "logout"])
+@pytest.mark.parametrize("async_client", [False, True], ids=["sync", "async"])
+def test_expired_request_preserves_its_error_when_refresh_is_rejected(
+    operation: str, async_client: bool
+) -> None:
+    saved = BearerCredentials(access_token="saved-access", refresh_token="saved-refresh")
+    method, path = (
+        ("GET", "/v1/me/trading-status") if operation == "read" else ("POST", "/v1/auth/logout")
+    )
+    with respx.mock(assert_all_called=True) as router:
+        _route(router, "GET", f"{AUTH}/v1/auth/session", _ok(_issued(saved.access_token)))
+        calls = _route(
+            router, method, AUTH + path, httpx.Response(401, json={"code": "expired_access_token"})
+        )
+        refresh = _route(
+            router,
+            "POST",
+            f"{AUTH}/v1/auth/refresh",
+            httpx.Response(401, json={"code": "invalid_refresh_token"}),
+        )
+        with pytest.raises(RequestRejectedError) as rejection:
+            if async_client:
+
+                async def run() -> None:
+                    async with await AsyncSecureClient.create(
+                        private_key=PRIVATE_KEY, credentials=saved
+                    ) as client:
+                        if operation == "read":
+                            await client.get_closed_only_mode()
+                        else:
+                            await client.end_authentication()
+
+                asyncio.run(run())
+            else:
+                with SecureClient.create(private_key=PRIVATE_KEY, credentials=saved) as client:
+                    if operation == "read":
+                        client.get_closed_only_mode()
+                    else:
+                        client.end_authentication()
+    assert rejection.value.code == "expired_access_token"
+    assert len(calls) == len(refresh) == 1
 
 
-def test_upgrading_a_bound_async_session_rebinds_it_to_another_wallet() -> None:
-    saved = BearerCredentials(access_token=_token(wallet=OTHER_WALLET), refresh_token="refresh")
-    bound = _token(wallet=SIGNER)
-
-    async def run() -> None:
-        async with await AsyncSecureClient._create(
-            private_key=PRIVATE_KEY,
-            credentials=saved,
-            validate_credentials=False,
-            wallet_setup=False,
-        ) as onboarding:
-            client = await onboarding.upgrade_credentials(wallet=SIGNER)
-
-        async with client:
-            assert client.credentials == BearerCredentials(
-                access_token=bound, refresh_token="refresh"
+def test_invalid_access_token_on_lookup_is_returned_directly() -> None:
+    with respx.mock(assert_all_called=True) as router:
+        _route(
+            router,
+            "GET",
+            f"{AUTH}/v1/auth/session",
+            httpx.Response(401, json={"code": "invalid_access_token"}),
+        )
+        with pytest.raises(RequestRejectedError) as rejection:
+            SecureClient.create(
+                private_key=PRIVATE_KEY,
+                credentials=BearerCredentials(
+                    access_token="saved-access", refresh_token="saved-refresh"
+                ),
             )
-
-    with respx.mock(assert_all_called=True) as router:
-        binds = _route(router, "POST", f"{AUTH}/v1/auth/bind", _ok(_granted(bound)))
-        asyncio.run(run())
-
-    assert len(binds) == 1
-
-
-def test_an_overlapping_upgrade_is_rejected() -> None:
-    saved = BearerCredentials(access_token=_token(wallet=OTHER_WALLET), refresh_token="refresh")
-    bound = _token(wallet=SIGNER)
-    started = threading.Event()
-    release = threading.Event()
-
-    def bind(_: httpx.Request) -> httpx.Response:
-        started.set()
-        release.wait(5)
-        return _ok(_granted(bound))
-
-    upgraded: list[SecureClient] = []
-    with respx.mock(assert_all_called=True) as router:
-        binds = router.post(f"{AUTH}/v1/auth/bind").mock(side_effect=bind)
-
-        with SecureClient._create(
-            private_key=PRIVATE_KEY,
-            credentials=saved,
-            validate_credentials=False,
-            wallet_setup=False,
-        ) as onboarding:
-            upgrade = threading.Thread(
-                target=lambda: upgraded.append(onboarding.upgrade_credentials(wallet=SIGNER))
-            )
-            upgrade.start()
-            try:
-                assert started.wait(5)
-                # The session still names OTHER_WALLET, so this call would hand it over at once.
-                with pytest.raises(RuntimeError, match="already running"):
-                    onboarding.upgrade_credentials(wallet=OTHER_WALLET)
-            finally:
-                release.set()
-                upgrade.join(5)
-
-        with upgraded[0] as client:
-            assert client.credentials.access_token == bound
-
-    assert binds.call_count == 1
-
-
-def test_an_overlapping_async_upgrade_is_rejected() -> None:
-    saved = BearerCredentials(access_token=_token(wallet=OTHER_WALLET), refresh_token="refresh")
-    bound = _token(wallet=SIGNER)
-
-    async def run() -> None:
-        started = asyncio.Event()
-        release = asyncio.Event()
-
-        async def bind(_: httpx.Request) -> httpx.Response:
-            started.set()
-            await release.wait()
-            return _ok(_granted(bound))
-
-        binds.mock(side_effect=bind)
-        async with await AsyncSecureClient._create(
-            private_key=PRIVATE_KEY,
-            credentials=saved,
-            validate_credentials=False,
-            wallet_setup=False,
-        ) as onboarding:
-            upgrade = asyncio.create_task(onboarding.upgrade_credentials(wallet=SIGNER))
-            try:
-                await asyncio.wait_for(started.wait(), 5)
-                # The session still names OTHER_WALLET, so this call would hand it over at once.
-                with pytest.raises(RuntimeError, match="already running"):
-                    await asyncio.wait_for(onboarding.upgrade_credentials(wallet=OTHER_WALLET), 5)
-            finally:
-                release.set()
-            client = await asyncio.wait_for(upgrade, 5)
-
-        async with client:
-            assert client.credentials.access_token == bound
-
-    with respx.mock(assert_all_called=True) as router:
-        binds = router.post(f"{AUTH}/v1/auth/bind")
-        asyncio.run(run())
-
-    assert binds.call_count == 1
-
-
-class _Interruption(BaseException):
-    """An interruption that the session does not catch, such as ``KeyboardInterrupt``."""
-
-
-def _interrupt(_: BearerCredentials) -> None:
-    raise _Interruption
-
-
-def test_a_handover_that_fails_after_the_bind_closes_the_original_client() -> None:
-    saved = BearerCredentials(access_token=_token(wallet=OTHER_WALLET), refresh_token="refresh")
-    with respx.mock(assert_all_called=True) as router:
-        _route(router, "POST", f"{AUTH}/v1/auth/bind", _ok(_granted(_token(wallet=SIGNER))))
-
-        with SecureClient._create(
-            private_key=PRIVATE_KEY,
-            credentials=saved,
-            validate_credentials=False,
-            wallet_setup=False,
-            on_credentials_changed=_interrupt,
-        ) as onboarding:
-            with pytest.raises(_Interruption):
-                onboarding.upgrade_credentials(wallet=SIGNER)
-
-            # The session names SIGNER now, so the client for OTHER_WALLET stops.
-            with pytest.raises(RuntimeError, match="failed after the bind"):
-                _ = onboarding.wallet
-
-
-def test_an_async_handover_that_fails_after_the_bind_closes_the_original_client() -> None:
-    saved = BearerCredentials(access_token=_token(wallet=OTHER_WALLET), refresh_token="refresh")
-
-    async def run() -> None:
-        async with await AsyncSecureClient._create(
-            private_key=PRIVATE_KEY,
-            credentials=saved,
-            validate_credentials=False,
-            wallet_setup=False,
-            on_credentials_changed=_interrupt,
-        ) as onboarding:
-            with pytest.raises(_Interruption):
-                await onboarding.upgrade_credentials(wallet=SIGNER)
-
-            # The session names SIGNER now, so the client for OTHER_WALLET stops.
-            with pytest.raises(RuntimeError, match="failed after the bind"):
-                _ = onboarding.wallet
-
-    with respx.mock(assert_all_called=True) as router:
-        _route(router, "POST", f"{AUTH}/v1/auth/bind", _ok(_granted(_token(wallet=SIGNER))))
-        asyncio.run(run())
+    assert rejection.value.code == "invalid_access_token"

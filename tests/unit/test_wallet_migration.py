@@ -101,7 +101,6 @@ def _client(saved: BearerCredentials, environment: Environment = PRODUCTION) -> 
         credentials=saved,
         environment=environment,
         validate_credentials=False,
-        wallet_setup=False,
     )
 
 
@@ -110,7 +109,6 @@ async def _async_client(saved: BearerCredentials) -> AsyncSecureClient:
         private_key=PRIVATE_KEY,
         credentials=saved,
         validate_credentials=False,
-        wallet_setup=False,
     )
 
 
@@ -166,7 +164,17 @@ def _route_a_migration_with_a_lost_answer(
     def bind(request: httpx.Request) -> httpx.Response:
         events.append(request.url.path)
         return httpx.Response(
-            200, json={"accessToken": bound, "tokenType": "Bearer", "expiresIn": 900}
+            200,
+            json={
+                "accessToken": bound,
+                "expiresIn": 900,
+                "identity": {
+                    "signer": SIGNER,
+                    "wallet": DEPOSIT_WALLET,
+                    "signatureType": 3,
+                    "clobApiKey": "trading-key",
+                },
+            },
         )
 
     router.post(f"{AUTH}/v1/wallets/migration/start").mock(side_effect=start)
@@ -244,7 +252,7 @@ def test_migrating_signs_the_sweep_recovers_a_lost_answer_and_binds_the_deposit_
     with respx.mock(assert_all_called=True) as router:
         executes = _route_a_migration_with_a_lost_answer(router, events, bound)
 
-        with _client(_saved(None)) as client:
+        with _client(_saved(SIGNER)) as client:
             migrated = client.migrate_wallet()
 
         with migrated:
@@ -263,7 +271,7 @@ def test_an_async_migration_signs_the_sweep_recovers_a_lost_answer_and_binds_the
     bound = _token(DEPOSIT_WALLET)
 
     async def run() -> None:
-        async with await _async_client(_saved(None)) as client:
+        async with await _async_client(_saved(SIGNER)) as client:
             migrated = await client.migrate_wallet()
 
         async with migrated:
@@ -355,7 +363,7 @@ def test_a_resumed_migration_waits_before_its_poll_and_stops_at_the_poll_limit(
 
         router.post(f"{AUTH}/v1/wallets/migration/execute").mock(side_effect=execute)
 
-        with _client(_saved(None), environment) as client, pytest.raises(TimeoutError):
+        with _client(_saved(SIGNER), environment) as client, pytest.raises(TimeoutError):
             client.migrate_wallet()
 
     # One poll, after one wait, and no poll after the limit.
