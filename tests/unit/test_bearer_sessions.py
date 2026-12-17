@@ -227,6 +227,105 @@ def test_restore_uses_server_identity_and_only_renews_expired_credentials(
 
 
 @pytest.mark.parametrize("async_client", [False, True], ids=["sync", "async"])
+@pytest.mark.parametrize("failed_call", ["session", "wallet"])
+def test_restore_reports_the_renewed_pair_before_a_followup_request_fails(
+    async_client: bool, failed_call: str
+) -> None:
+    saved = BearerCredentials(access_token="saved-access", refresh_token="saved-refresh")
+    renewed = BearerCredentials(access_token="new-access", refresh_token="new-refresh")
+    identity = {"signer": SIGNER, "wallet": OTHER_WALLET, "signatureType": 2}
+    unavailable = httpx.Response(503, json={"code": "service_unavailable"})
+    notifications: list[tuple[BearerCredentials, int]] = []
+
+    with respx.mock(assert_all_called=True) as router:
+        lookup = _route(
+            router,
+            "GET",
+            AUTH + "/v1/auth/session",
+            httpx.Response(401, json={"code": "expired_access_token"}),
+            unavailable
+            if failed_call == "session"
+            else _ok({"identity": identity, "expiresIn": 900}),
+        )
+        _route(
+            router,
+            "POST",
+            AUTH + "/v1/auth/refresh",
+            _ok({**_issued(renewed.access_token, renewed.refresh_token), "identity": identity}),
+        )
+        if failed_call == "wallet":
+            router.get(path="/v1/wallets/deployed").mock(return_value=unavailable)
+
+        def save(credentials: BearerCredentials) -> None:
+            notifications.append((credentials, len(lookup)))
+
+        with pytest.raises(RequestRejectedError) as rejected:
+            if async_client:
+                asyncio.run(
+                    AsyncSecureClient.create(
+                        private_key=PRIVATE_KEY, credentials=saved, on_credentials_changed=save
+                    )
+                )
+            else:
+                SecureClient.create(
+                    private_key=PRIVATE_KEY, credentials=saved, on_credentials_changed=save
+                )
+
+    assert rejected.value.code == "service_unavailable"
+    assert len(lookup) == 2
+    assert notifications == [(renewed, 1)]
+
+
+@pytest.mark.parametrize("async_client", [False, True], ids=["sync", "async"])
+@pytest.mark.parametrize(
+    "identity",
+    [
+        {"signer": OTHER_WALLET, "wallet": SIGNER, "signatureType": 0},
+        {"signer": SIGNER, "wallet": OTHER_WALLET, "signatureType": 2},
+        {"signer": SIGNER},
+    ],
+    ids=["wrong-signer", "wrong-wallet", "walletless"],
+)
+def test_restore_rejects_an_unusable_refreshed_identity_before_notifying(
+    async_client: bool, identity: dict[str, object]
+) -> None:
+    saved = BearerCredentials(access_token="saved-access", refresh_token="saved-refresh")
+    changes: list[BearerCredentials] = []
+    with respx.mock(assert_all_called=True) as router:
+        lookup = _route(
+            router,
+            "GET",
+            AUTH + "/v1/auth/session",
+            httpx.Response(401, json={"code": "expired_access_token"}),
+        )
+        _route(
+            router,
+            "POST",
+            AUTH + "/v1/auth/refresh",
+            _ok({**_issued("renewed-access"), "identity": identity}),
+        )
+        with pytest.raises(UserInputError):
+            if async_client:
+                asyncio.run(
+                    AsyncSecureClient.create(
+                        private_key=PRIVATE_KEY,
+                        wallet=SIGNER,
+                        credentials=saved,
+                        on_credentials_changed=changes.append,
+                    )
+                )
+            else:
+                SecureClient.create(
+                    private_key=PRIVATE_KEY,
+                    wallet=SIGNER,
+                    credentials=saved,
+                    on_credentials_changed=changes.append,
+                )
+    assert len(lookup) == 1
+    assert changes == []
+
+
+@pytest.mark.parametrize("async_client", [False, True], ids=["sync", "async"])
 @pytest.mark.parametrize(
     ("status", "code", "expected"),
     [

@@ -7,7 +7,7 @@ import binascii
 import json
 import time
 import uuid
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, cast
@@ -365,6 +365,10 @@ def require_bound_wallet(
 def restore_session_sync(
     auth: SyncTransport,
     credentials: BearerCredentials,
+    *,
+    signer: str,
+    wallet: str | None,
+    on_credentials_changed: Callable[[BearerCredentials], None],
 ) -> tuple[BearerCredentials, SessionMetadata]:
     try:
         data = auth.get_json(SESSION_PATH, headers=build_bearer_headers(credentials.access_token))
@@ -377,7 +381,9 @@ def restore_session_sync(
             if is_invalid_refresh_token(refresh_error):
                 raise access_error from None
             raise
+        require_bound_wallet(renewed.identity, signer=signer, wallet=wallet)
         credentials = renewed.credentials
+        on_credentials_changed(credentials)
         data = auth.get_json(SESSION_PATH, headers=build_bearer_headers(credentials.access_token))
     return credentials, parse_session_metadata(data)
 
@@ -385,6 +391,10 @@ def restore_session_sync(
 async def restore_session(
     auth: AsyncTransport,
     credentials: BearerCredentials,
+    *,
+    signer: str,
+    wallet: str | None,
+    on_credentials_changed: Callable[[BearerCredentials], None],
 ) -> tuple[BearerCredentials, SessionMetadata]:
     try:
         data = await auth.get_json(
@@ -399,7 +409,9 @@ async def restore_session(
             if is_invalid_refresh_token(refresh_error):
                 raise access_error from None
             raise
+        require_bound_wallet(renewed.identity, signer=signer, wallet=wallet)
         credentials = renewed.credentials
+        on_credentials_changed(credentials)
         data = await auth.get_json(
             SESSION_PATH, headers=build_bearer_headers(credentials.access_token)
         )

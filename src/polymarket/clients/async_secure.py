@@ -934,6 +934,7 @@ class AsyncSecureClient:
             None
             if on_credentials_changed is None
             else BackgroundCredentialsListener(on_credentials_changed, logger=logger),
+            defer=not restored,
             logger=logger,
         )
 
@@ -950,7 +951,11 @@ class AsyncSecureClient:
             if isinstance(credentials, BearerCredentials):
                 if validate_credentials:
                     session_credentials, metadata = await _identity_actions.restore_session(
-                        auth, credentials
+                        auth,
+                        credentials,
+                        signer=signer.address,
+                        wallet=wallet,
+                        on_credentials_changed=notifier,
                     )
                 else:
                     claims = _identity_actions.parse_access_token_claims(credentials.access_token)
@@ -1044,8 +1049,6 @@ class AsyncSecureClient:
             if not validate_credentials:
                 return client
             session = client._ctx.session
-            if isinstance(credentials, BearerCredentials) and session_credentials != credentials:
-                notifier(session_credentials)
             session.start()
             await client._ensure_wallet_ready()
         except BaseException:

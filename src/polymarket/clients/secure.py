@@ -839,7 +839,9 @@ class SecureClient:
         signer = _identity_actions.signer_from_private_key(private_key)
         config = get_environment_config(environment)
         restored = isinstance(credentials, BearerCredentials)
-        notifier = DeferredCredentialsListener(on_credentials_changed, logger=logger)
+        notifier = DeferredCredentialsListener(
+            on_credentials_changed, defer=not restored, logger=logger
+        )
 
         auth = SyncTransport(
             base_url=config.predictions_url,
@@ -854,7 +856,11 @@ class SecureClient:
             if isinstance(credentials, BearerCredentials):
                 if validate_credentials:
                     session_credentials, metadata = _identity_actions.restore_session_sync(
-                        auth, credentials
+                        auth,
+                        credentials,
+                        signer=signer.address,
+                        wallet=wallet,
+                        on_credentials_changed=notifier,
                     )
                 else:
                     claims = _identity_actions.parse_access_token_claims(credentials.access_token)
@@ -948,8 +954,6 @@ class SecureClient:
             if not validate_credentials:
                 return client
             session = client._ctx.session
-            if isinstance(credentials, BearerCredentials) and session_credentials != credentials:
-                notifier(session_credentials)
             session.start()
             client._ensure_wallet_ready()
         except BaseException:

@@ -736,37 +736,41 @@ class AsyncAuthSession:
 class DeferredCredentialsListener:
     """Hold back credential notifications for a new session until client creation succeeds.
 
-    Only the latest pair is kept. A failed creation never reports its session.
+    Restored sessions can publish renewals immediately.
     """
 
     def __init__(
         self,
         listener: CredentialsChanged | None,
         *,
+        defer: bool,
         logger: logging.Logger | None = None,
     ) -> None:
         self._listener = listener
-        self._publish = False
+        self._deferred = defer
         self._logger = logger or _LOGGER
         self._pending: BearerCredentials | None = None
         self._lock = threading.Lock()
 
     def __call__(self, credentials: BearerCredentials) -> None:
         with self._lock:
-            if not self._publish:
+            if self._deferred:
                 self._pending = credentials
                 return
-        if self._listener is not None:
-            self._listener(credentials)
+        self._notify(credentials)
 
     def publish(self) -> None:
         with self._lock:
-            self._publish = True
+            self._deferred = False
             pending, self._pending = self._pending, None
-        if pending is None or self._listener is None:
+        if pending is not None:
+            self._notify(pending)
+
+    def _notify(self, credentials: BearerCredentials) -> None:
+        if self._listener is None:
             return
         try:
-            self._listener(pending)
+            self._listener(credentials)
         except Exception:
             self._logger.warning("polymarket credentials listener failed", exc_info=True)
 
