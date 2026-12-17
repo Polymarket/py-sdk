@@ -43,9 +43,8 @@ Save ``client.credentials`` after creation, and every pair passed to
 secrets. The client renews its session before the access token expires, also
 while it is idle.
 
-Saved credentials stop working after ``end_authentication()`` or when the
-session expires without renewal. Creating a client from them then raises
-``RequestRejectedError`` instead of signing in again:
+After logout, delete your saved credentials. The refresh token is revoked
+immediately, and the access token remains valid until it expires.
 
 .. code-block:: python
 
