@@ -12,16 +12,19 @@ from polymarket import (
     ComboPosition,
     Holder,
     LiveVolume,
+    MarketInstrumentKind,
     MarketLiveVolume,
     MetaHolder,
     OpenInterest,
     PortfolioValue,
     Position,
+    PositionInstrument,
     PositionStatus,
     PriceHistoryPoint,
     Resolution,
     ResolutionSettlementTimeBasis,
     ResolutionStatus,
+    TokenModule,
     Trade,
     TraderLeaderboardEntry,
     TraderLeaderboardStanding,
@@ -70,6 +73,53 @@ def test_captured_rows_and_canonical_roundtrip(model: type[BaseModel], name: str
 def test_captured_objects(model: type[BaseModel], name: str) -> None:
     value = model.parse_response(sample(name))
     assert model.model_validate(value.model_dump()) == value
+
+
+@pytest.mark.parametrize("kind", list(MarketInstrumentKind))
+def test_position_parses_directional_metadata(kind: MarketInstrumentKind) -> None:
+    position = Position.parse_response(
+        position_payload(
+            metadata={
+                "module": "directional",
+                "module_id": 4,
+                "instrument": {"kind": kind.value, "index": 2, "bucket_count": 5},
+            }
+        )
+    )
+
+    assert position.metadata is not None
+    assert position.metadata.module is TokenModule.DIRECTIONAL
+    assert position.metadata.module_id == 4
+    assert position.metadata.instrument == PositionInstrument(kind=kind, index=2, bucket_count=5)
+    assert Position.model_validate(position.model_dump()) == position
+
+
+def test_position_accepts_absent_metadata_or_instrument() -> None:
+    assert Position.parse_response(position_payload()).metadata is None
+    for module, module_id in ((TokenModule.V1_CTF, 0), (TokenModule.DIRECTIONAL, 4)):
+        position = Position.parse_response(
+            position_payload(metadata={"module": module.value, "module_id": module_id})
+        )
+        assert position.metadata is not None
+        assert position.metadata.module is module
+        assert position.metadata.module_id == module_id
+        assert position.metadata.instrument is None
+
+
+@pytest.mark.parametrize(
+    "metadata",
+    [
+        {"module": "directional", "module_id": 0},
+        {
+            "module": "binary",
+            "module_id": 1,
+            "instrument": {"kind": "bucket", "index": 2, "bucket_count": 5},
+        },
+    ],
+)
+def test_position_rejects_inconsistent_metadata(metadata: dict[str, object]) -> None:
+    with pytest.raises(UnexpectedResponseError):
+        Position.parse_response(position_payload(metadata=metadata))
 
 
 def test_position_sentinels_and_numbers() -> None:
