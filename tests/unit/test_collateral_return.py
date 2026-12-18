@@ -54,7 +54,7 @@ _CONDITION_ID = "0x03" + "cd" * 30
 _EVENT_ID = "0x" + "ee" * 32
 _OTHER_WALLET = "0x1111111111111111111111111111111111111111"
 _SUBMIT_PATH = "/v1/wallets/collateral-return/submit"
-_POSITIONS_SUBMIT_PATH = "/v1/wallets/positions/plan/submit"
+_POSITIONS_SUBMIT_PATH = "/v1/positions/plan/submit"
 _NONCE_PATH = "/v1/wallets/execute-params"
 
 _SUBMIT_OK = {
@@ -432,7 +432,7 @@ def test_sync_execute_self_heals_with_nonce_from_submit_error() -> None:
 
 
 _PLAN_PATH = "/v1/wallets/collateral-return/plan"
-_POSITIONS_PLAN_PATH = "/v1/wallets/positions/plan"
+_POSITIONS_PLAN_PATH = "/v1/positions/plan"
 _DIRECTIONAL_EVENT_ID = "0x044f3ac2e5a585735d4292855e9eb6b238000600000000000000000000"
 _OTHER_DIRECTIONAL_EVENT_ID = "0x044f3ac2e5a585735d4292855e9eb6b238000700000000000000000000"
 

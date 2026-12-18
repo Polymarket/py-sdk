@@ -40,9 +40,9 @@ from polymarket.types import EvmAddress
 _REQUEST_TIMEOUT = httpx.Timeout(connect=5.0, read=120.0, write=10.0, pool=5.0)
 
 _PLAN_PATH = "/v1/wallets/collateral-return/plan"
-_POSITIONS_PLAN_PATH = "/v1/wallets/positions/plan"
+_POSITIONS_PLAN_PATH = "/v1/positions/plan"
 _SUBMIT_PATH = "/v1/wallets/collateral-return/submit"
-_POSITIONS_SUBMIT_PATH = "/v1/wallets/positions/plan/submit"
+_POSITIONS_SUBMIT_PATH = "/v1/positions/plan/submit"
 _METADATA = "Collateral return"
 
 
