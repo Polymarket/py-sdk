@@ -31,4 +31,4 @@ def parse_e6_decimal_string(value: object) -> object:
     if not value.isdecimal():
         msg = f"invalid base-unit integer string: {value!r}"
         raise ValueError(msg)
-    return Decimal(value).scaleb(-6)
+    return Decimal(f"{value}e-6")

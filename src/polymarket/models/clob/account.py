@@ -4,12 +4,13 @@ from datetime import datetime
 from decimal import Decimal
 from typing import Literal, TypeAlias, cast
 
-from pydantic import AliasChoices, Field, computed_field, field_validator
+from pydantic import AliasChoices, Field, computed_field, field_validator, model_validator
 
 from polymarket.models._validators import parse_decimal_string
 from polymarket.models.base import BaseModel
 from polymarket.models.clob._validators import (
     _parse_expiration_timestamp,  # pyright: ignore[reportPrivateUsage]
+    _prefer_match_time_micro,  # pyright: ignore[reportPrivateUsage]
     _require_epoch_or_iso_timestamp,  # pyright: ignore[reportPrivateUsage]
 )
 from polymarket.models.types import ClobAssetId, ConditionId, OrderSide
@@ -199,8 +200,16 @@ class ClobTrade(BaseModel):
         description="Transaction hash, or None when unavailable.",
     )
     maker_orders: tuple[MakerOrder, ...] = Field(validation_alias="maker_orders")
-    matched_at: datetime = Field(validation_alias="match_time")
+    matched_at: datetime = Field(
+        validation_alias="match_time",
+        description="Match time, with microsecond precision when available.",
+    )
     updated_at: datetime = Field(validation_alias="last_update")
+
+    @model_validator(mode="before")
+    @classmethod
+    def _use_match_time_micro(cls, data: object) -> object:
+        return _prefer_match_time_micro(data)
 
     @computed_field
     @property

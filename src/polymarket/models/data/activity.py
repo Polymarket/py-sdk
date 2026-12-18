@@ -7,6 +7,7 @@ from typing import Any, Literal, Self, cast
 from pydantic import Field, computed_field, field_validator, model_validator
 
 from polymarket.errors import UnexpectedResponseError
+from polymarket.models._directional import parse_directional_event_id
 from polymarket.models.base import BaseModel
 from polymarket.models.data.common import (
     ActivityType,
@@ -25,6 +26,7 @@ from polymarket.models.types import (
     ComboActivityId,
     ComboConditionId,
     ConditionId,
+    DirectionalEventId,
     OrderSide,
     PositionId,
     validate_combo_condition_id,
@@ -301,11 +303,25 @@ class _DirectionalActivity(_KnownActivityBase):
     """A range-event split or merge; the row belongs to the whole event, not one market."""
 
     amount: Decimal = Field(validation_alias="usdc_size")
+    event_id: DirectionalEventId | None = Field(default=None, validation_alias="condition_id")
+    """Protocol event ID of the range event, when supplied."""
     title: str | None = None
     icon: str | None = None
     event_slug: str | None = None
 
     _display_text = field_validator("title", "icon", "event_slug", mode="before")(optional_text)
+
+    @field_validator("event_id", mode="before")
+    @classmethod
+    def _parse_event_id(cls, value: object) -> DirectionalEventId | None:
+        # Event-level rows key ``condition_id`` on the 29-byte event ID. An
+        # unrecognized value drops ``event_id`` instead of failing the page.
+        if not isinstance(value, str) or len(value) != 60:
+            return None
+        try:
+            return DirectionalEventId(parse_directional_event_id(value))
+        except ValueError:
+            return None
 
     @field_validator("amount", mode="before")
     @classmethod

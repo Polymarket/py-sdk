@@ -106,6 +106,45 @@ def test_directional_activity_is_event_level(kind: str) -> None:
     assert not hasattr(row, "condition_id")
 
 
+_DIRECTIONAL_EVENT_ID = "0x044f3ac2e5a585735d4292855e9eb6b238000600000000000000000000"
+
+
+@pytest.mark.parametrize("kind", ["DIRECTIONAL_SPLIT", "DIRECTIONAL_MERGE"])
+def test_directional_activity_exposes_event_id(kind: str) -> None:
+    # DEFIQA-3209: event-level rows key ``condition_id`` on the 29-byte event ID.
+    payload = {
+        **sample("activity")[0],
+        "type": kind,
+        "condition_id": "0x" + _DIRECTIONAL_EVENT_ID[2:].upper(),
+        "usdc_size": 25,
+    }
+    row = parse_activity(payload)
+    assert isinstance(row, DirectionalSplitActivity | DirectionalMergeActivity)
+    assert row.event_id == _DIRECTIONAL_EVENT_ID
+
+
+@pytest.mark.parametrize(
+    "condition_id",
+    [
+        "",
+        "0x" + "dd" * 32,
+        "0x" + "zz" * 29,
+        # Module 5 is not a directional event.
+        "0x05" + _DIRECTIONAL_EVENT_ID[4:],
+    ],
+)
+def test_directional_activity_drops_unrecognized_event_id(condition_id: str) -> None:
+    payload = {
+        **sample("activity")[0],
+        "type": "DIRECTIONAL_MERGE",
+        "condition_id": condition_id,
+        "usdc_size": 25,
+    }
+    row = parse_activity(payload)
+    assert isinstance(row, DirectionalMergeActivity)
+    assert row.event_id is None
+
+
 @pytest.mark.parametrize("kind", ["THRESHOLD_COMPOSE", "THRESHOLD_DECOMPOSE"])
 def test_threshold_activity_carries_line_market_side_and_shares(kind: str) -> None:
     # Served like indexer vector v13_threshold_compose_module4_line: the moved

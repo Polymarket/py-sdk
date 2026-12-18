@@ -429,6 +429,23 @@ class MarketSportsMetadata(BaseModel):
         return parse_optional_datetime(value)
 
 
+class MarketInstrumentKind(StrEnum):
+    """How a market's instrument partitions its event's outcome range."""
+
+    THRESHOLD = "threshold"
+    BUCKET = "bucket"
+    VOID = "void"
+
+
+class MarketInstrument(BaseModel):
+    """Identifies a market's instrument within its event."""
+
+    kind: MarketInstrumentKind
+    index: int = Field(
+        description="Position of the instrument in the event. 1 is the lowest threshold.",
+    )
+
+
 class MarketEvent(BaseModel):
     """Event reference attached to a market."""
 
@@ -474,6 +491,10 @@ class Market(BaseModel):
     resolution: MarketResolution
     rewards: MarketRewards
     sports: MarketSportsMetadata
+    instrument: MarketInstrument | None = Field(
+        default=None,
+        description="Instrument this market represents in its event, when it has one.",
+    )
     events: tuple[MarketEvent, ...]
     tags: tuple[MarketTag, ...]
     position_ids: tuple[PositionId, ...] = Field(
@@ -534,6 +555,9 @@ class Market(BaseModel):
         if len(outcomes) != 2:
             msg = f"Expected binary market outcomes, received {len(outcomes)}"
             raise ValueError(msg)
+
+        instrument_kind = empty_string_to_none(data.get("instrumentKind"))
+        instrument_index = data.get("instrumentIndex")
 
         return {
             "id": data.get("id"),
@@ -627,6 +651,11 @@ class Market(BaseModel):
                 "game_id": data.get("gameId"),
                 "game_start_time": data.get("gameStartTime"),
             },
+            "instrument": (
+                {"kind": instrument_kind, "index": instrument_index}
+                if instrument_kind is not None and instrument_index is not None
+                else None
+            ),
             "events": [
                 {
                     "id": event.get("id"),
@@ -659,6 +688,8 @@ __all__ = [
     "FeeSchedule",
     "Market",
     "MarketEvent",
+    "MarketInstrument",
+    "MarketInstrumentKind",
     "MarketMetrics",
     "MarketOutcome",
     "MarketOutcomes",
