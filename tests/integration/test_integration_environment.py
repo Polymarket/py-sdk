@@ -44,7 +44,7 @@ def test_load_integration_environment_accepts_typescript_fork_shape() -> None:
                 },
                 "perps": {
                     "rest": "https://perps.stage.example",
-                    "ws": "wss://perps.stage.example",
+                    "accountWs": "wss://perps.stage.example", "orderWs": "wss://orders.example",
                 },
                 "rtds": {"ws": "wss://rtds.stage.example"},
                 "sports": {"ws": "wss://sports.stage.example"},
@@ -77,7 +77,7 @@ def test_load_integration_environment_accepts_typescript_fork_shape() -> None:
     assert config.builder_gateway_url == "https://builder.stage.example"
     assert config.collateral_return_url == "https://return.stage.example"
     assert config.perps_url == "https://perps.stage.example"
-    assert config.perps_ws_url == "wss://perps.stage.example"
+    assert config.perps_account_ws_url == "wss://perps.stage.example"
     assert config.sports_ws_url == "wss://sports.stage.example"
     assert config.relayer_max_polls == 12
     assert config.relayer_poll_frequency_ms == 0

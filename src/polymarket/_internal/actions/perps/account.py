@@ -11,16 +11,20 @@ from pydantic import Field
 
 from polymarket._internal.actions.perps.paging import (
     NINETY_DAYS_MS,
-    ONE_DAY_MS,
     as_json_dict,
     decode_perps_ascending_account_cursor,
     decode_perps_descending_account_cursor,
-    decode_perps_internal_transfers_cursor,
     decode_perps_notifications_cursor,
     encode_perps_cursor,
     interval_ms,
     parse_data_envelope,
     to_epoch_ms,
+)
+from polymarket._internal.actions.perps.retail_history import (
+    FundingRange,
+    PortfolioRange,
+    TimeRange,
+    history,
 )
 from polymarket.clients._transport import AsyncTransport
 from polymarket.errors import RequestRejectedError, UnexpectedResponseError, UserInputError
@@ -31,7 +35,7 @@ from polymarket.models.perps.account import (
     PerpsAutoCancelStatus,
     PerpsBalance,
     PerpsEquityPoint,
-    PerpsFundingPayment,
+    PerpsFundingPeriodPayment,
     PerpsPnlPoint,
     PerpsPortfolio,
 )
@@ -72,7 +76,7 @@ async def fetch_stats(api: AsyncTransport) -> PerpsAccountStats:
 
 
 async def fetch_auto_cancel_status(api: AsyncTransport) -> PerpsAutoCancelStatus:
-    return PerpsAutoCancelStatus.parse_response(await api.get_json("/v1/account/auto-cancel"))
+    return PerpsAutoCancelStatus.parse_response(await api.get_json("/v2/account/lease"))
 
 
 async def fetch_account_config(
@@ -158,23 +162,25 @@ def list_fills(
 def list_funding_payments(
     api: AsyncTransport,
     *,
+    start_period: int = 0,
+    end_period: int = 2**64 - 1,
     instrument_id: int | None = None,
-    start: datetime | int | None = None,
-    end: datetime | int | None = None,
-) -> AsyncPaginator[PerpsFundingPayment]:
-    return _descending_history(
+    page_size: int = 100,
+    cursor: str | None = None,
+) -> AsyncPaginator[PerpsFundingPeriodPayment]:
+    return history(
         api,
-        path="/v1/account/funding",
-        kind="perpsFundingPayments",
-        model=PerpsFundingPayment,
-        default_window_ms=ONE_DAY_MS,
-        start=start,
-        end=end,
-        get_key=lambda item: (
-            f"{item.get('instrument_id')}:{item.get('timestamp')}:{item.get('funding')}"
-        ),
-        get_timestamp=lambda item: item.get("timestamp"),
-        extra_params={"instrument_id": instrument_id},
+        "/v1/account/funding-series",
+        PerpsFundingPeriodPayment,
+        FundingRange,
+        {
+            "start_period": start_period,
+            "end_period": end_period,
+            "page_size": page_size,
+            "instrument_id": instrument_id,
+        },
+        cursor=cursor,
+        selector={},
     )
 
 
@@ -238,84 +244,18 @@ def list_internal_transfers(
     end: datetime | int | None = None,
     cursor: str | None = None,
 ) -> AsyncPaginator[PerpsInternalTransfer]:
-    start_ms = to_epoch_ms("start", start)
-    end_ms = to_epoch_ms("end", end)
-    if start_ms is not None and end_ms is not None and start_ms > end_ms:
-        raise UserInputError("start must not be after end")
-
-    async def fetch(page_cursor: str | None) -> Page[PerpsInternalTransfer]:
-        if page_cursor is None:
-            now = int(time.time() * 1000)
-            state: dict[str, Any] = {
-                "kind": "perpsInternalTransfers",
-                "start_timestamp": start_ms if start_ms is not None else now - NINETY_DAYS_MS,
-                "end_timestamp": end_ms if end_ms is not None else now,
-                "seen_keys": [],
-            }
-        else:
-            state = decode_perps_internal_transfers_cursor(page_cursor)
-        data, more = parse_data_envelope(
-            await api.get_json(
-                "/v1/account/internal-transfers",
-                params={
-                    "start_timestamp": state["start_timestamp"],
-                    "end_timestamp": state["end_timestamp"],
-                },
-            )
-        )
-        transfers = tuple(PerpsInternalTransfer.parse_response(item) for item in data)
-        seen = set(cast("list[str]", state["seen_keys"]))
-        items = tuple(item for item in transfers if str(item.transfer_id) not in seen)
-        if not more:
-            return Page(items=items, has_more=False)
-        if not transfers:
-            raise UnexpectedResponseError(
-                "Perps internal-transfer history reported more records "
-                "without a continuation timestamp"
-            )
-        # Keep the full final millisecond: the service stores submillisecond timestamps.
-        last_ms = round(transfers[-1].created_at.timestamp() * 1000)
-        next_end = min(state["end_timestamp"], last_ms + 1)
-        boundary: set[str] = seen if next_end == state["end_timestamp"] else set()
-        if next_end == state["end_timestamp"] and not items:
-            # Check the whole overlap interval before moving its inclusive upper bound.
-            # The last row may lie exactly at that bound, so use end - 1, not last_ms.
-            data, more = parse_data_envelope(
-                await api.get_json(
-                    "/v1/account/internal-transfers",
-                    params={
-                        "start_timestamp": max(state["start_timestamp"], next_end - 1),
-                        "end_timestamp": next_end,
-                    },
-                )
-            )
-            transfers = tuple(PerpsInternalTransfer.parse_response(item) for item in data)
-            if more:
-                raise UnexpectedResponseError(
-                    "Perps internal-transfer history cannot continue within a full millisecond "
-                    "without skipping records"
-                )
-            items = tuple(item for item in transfers if str(item.transfer_id) not in seen)
-            next_end -= 1
-            boundary = set()
-            if next_end < state["start_timestamp"]:
-                return Page(items=items, has_more=False)
-        for transfer in transfers:
-            if round(transfer.created_at.timestamp() * 1000) >= next_end - 1:
-                boundary.add(str(transfer.transfer_id))
-        return Page(
-            items=items,
-            has_more=True,
-            next_cursor=encode_perps_cursor(
-                {
-                    **state,
-                    "end_timestamp": next_end,
-                    "seen_keys": sorted(boundary),
-                }
-            ),
-        )
-
-    return AsyncPaginator(fetch=fetch, initial_cursor=cursor)
+    end_ms = to_epoch_ms("end", end) if end is not None else int(time.time() * 1000)
+    assert end_ms is not None
+    start_ms = to_epoch_ms("start", start) if start is not None else max(0, end_ms - NINETY_DAYS_MS)
+    return history(
+        api,
+        "/v1/account/activity",
+        PerpsInternalTransfer,
+        TimeRange,
+        {"start_timestamp": start_ms, "end_timestamp": end_ms},
+        cursor=cursor,
+        selector={"kind": "transfers"},
+    )
 
 
 class _PerpsNotificationsResponse(BaseModel):
@@ -421,36 +361,50 @@ async def mark_notifications_read(
 def list_equity_history(
     api: AsyncTransport,
     *,
-    interval: PerpsPnlInterval,
-    start: datetime | int,
+    interval: PerpsPnlInterval | None = None,
+    start: datetime | int | None = None,
     end: datetime | int | None = None,
+    cursor: str | None = None,
 ) -> AsyncPaginator[PerpsEquityPoint]:
-    return _ascending_history(
+    return history(
         api,
-        path="/v1/account/equity",
-        kind="perpsEquityHistory",
-        model=PerpsEquityPoint,
-        interval=interval,
-        start=start,
-        end=end,
+        "/v1/account/portfolio-series",
+        PerpsEquityPoint,
+        PortfolioRange,
+        {
+            "interval": interval,
+            "start_timestamp": to_epoch_ms("start", start),
+            "end_timestamp": to_epoch_ms("end", end)
+            if end is not None
+            else int(time.time() * 1000),
+        },
+        cursor=cursor,
+        selector={"metric": "equity"},
     )
 
 
 def list_pnl_history(
     api: AsyncTransport,
     *,
-    interval: PerpsPnlInterval,
-    start: datetime | int,
+    interval: PerpsPnlInterval | None = None,
+    start: datetime | int | None = None,
     end: datetime | int | None = None,
+    cursor: str | None = None,
 ) -> AsyncPaginator[PerpsPnlPoint]:
-    return _ascending_history(
+    return history(
         api,
-        path="/v1/account/pnl",
-        kind="perpsPnlHistory",
-        model=PerpsPnlPoint,
-        interval=interval,
-        start=start,
-        end=end,
+        "/v1/account/portfolio-series",
+        PerpsPnlPoint,
+        PortfolioRange,
+        {
+            "interval": interval,
+            "start_timestamp": to_epoch_ms("start", start),
+            "end_timestamp": to_epoch_ms("end", end)
+            if end is not None
+            else int(time.time() * 1000),
+        },
+        cursor=cursor,
+        selector={"metric": "realized_pnl"},
     )
 
 

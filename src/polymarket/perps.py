@@ -20,7 +20,12 @@ from polymarket.models.perps.orders import (
     PerpsCancelOrderSuccess,
     PerpsLeverageUpdateRejection,
 )
-from polymarket.models.perps.requests import PerpsCancelRetryOptions, PerpsLeverageUpdate
+from polymarket.models.perps.requests import (
+    PerpsCancelRetryOptions,
+    PerpsClientOrderTarget,
+    PerpsLeverageUpdate,
+    PerpsOrderTarget,
+)
 from polymarket.models.perps.results import (
     PerpsOrderPlacement,
     PerpsPlacedTpSlOrder,
@@ -38,6 +43,8 @@ __all__ = [
     "PerpsCancelOrderRejection",
     "PerpsCancelOrderResult",
     "PerpsCancelOrderSuccess",
+    "PerpsOrderTarget",
+    "PerpsClientOrderTarget",
     "PerpsCancelRetryOptions",
     "PerpsOrderPlacement",
     "PerpsPlacedTpSlOrder",

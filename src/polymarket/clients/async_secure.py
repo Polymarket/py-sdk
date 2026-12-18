@@ -259,7 +259,6 @@ from polymarket.models.perps import (
     PerpsBook,
     PerpsBookDepth,
     PerpsCandle,
-    PerpsCredentials,
     PerpsFeeScheduleEntry,
     PerpsFundingRate,
     PerpsInstrument,
@@ -1316,7 +1315,8 @@ class AsyncSecureClient:
             from polymarket._internal.streams.perps.market import PerpsMarketStreamManager
 
             self._perps_manager = PerpsMarketStreamManager(
-                url=self._ctx.environment_config.perps_ws_url,
+                api=self._ctx.perps,
+                url=self._ctx.environment_config.perps_account_ws_url,
                 logger=self._streams_logger,
             )
         return self._perps_manager
@@ -1329,103 +1329,60 @@ class AsyncSecureClient:
         *,
         builder_attribution: str | None = None,
         include_builder_fills: bool = False,
-        credentials: PerpsCredentials | None = None,
+        credentials: object = None,
         expires_in: "timedelta | None" = None,
-        label: str | None = None,
     ) -> "PerpsSession":
-        """Experimental: This API may change in a breaking way in any release,
-        including patch releases.
+        """Open a retail trading session, optionally using saved v2 credentials.
 
-        Open an authenticated Perps account session.
-
-        With no arguments, new delegated session credentials are created with
-        a wallet signature and expire after one week. Pass ``expires_in`` for
-        a different credential lifetime, or pass previously returned
-        ``credentials`` to validate and resume them without a new wallet
-        signature.
-
-        Select a builder address for new orders, batches, and TP/SL exits.
-        Opening or resuming requires an active builder. New orders use the lower
-        of the builder's configured cap and your saved approval cap. Missing or
-        revoked approval counts as zero: orders omit builder attribution while
-        the builder remains selected for
-        ``session.approve_builder_fee(max_fee_rate="0.0003")`` (3 basis points).
-        A zero builder cap also disables attribution. Approval remains valid
-        until revoked or replaced. Opening a session only reads existing consent;
-        it never grants or changes it.
-
-        Args:
-            builder_attribution: Optional builder address to use for new orders.
-            include_builder_fills: Request this account's builder receipts in its event iterator.
-                Receipt subscription is best-effort and never blocks session readiness.
-            credentials: Existing delegated credentials to validate and resume.
-            expires_in: Delegated credential lifetime for newly created credentials.
-            label: Optional label for newly created credentials.
-
-        Returns:
-            A connected session. Use it to place and cancel orders, read
-            account state, and iterate over realtime account events. Close it
-            when finished.
+        A fresh session or saved v1 credential requires two wallet signatures.
+        Save the returned credential privately and pass it back on the next open.
+        Experimental: may change in a breaking way in any release, including patch releases.
         """
         from polymarket._internal.perps_session import PerpsSession
 
+        environment = self._ctx.environment_config
+        if not environment.perps_order_ws_url:
+            raise UserInputError("Configure the Perps retail order WebSocket to open a session")
         if type(include_builder_fills) is not bool:
             raise UserInputError("include_builder_fills must be a bool")
         if builder_attribution is not None:
             _perps_builders.validate_address("builder_attribution", builder_attribution)
-        if credentials is not None:
-            if expires_in is not None or label is not None:
-                raise UserInputError("expires_in and label cannot be combined with credentials")
-            resolved = await _perps_credentials.resume_credentials(
-                self._ctx.perps,
-                signer_address=self._ctx.signer.address,
-                credentials=credentials,
-            )
-        else:
-            resolved = await _perps_credentials.create_credentials(
-                self._ctx.perps,
-                signer=self._ctx.signer,
-                chain_id=self._ctx.environment_config.chain_id,
-                expires_in=(
-                    expires_in
-                    if expires_in is not None
-                    else _perps_credentials.DEFAULT_CREDENTIAL_TTL
-                ),
-                label=label,
-            )
+        if credentials is not None and expires_in is not None:
+            raise UserInputError("expires_in cannot be combined with credentials")
+        resolved = await _perps_credentials.open_credential(
+            self._ctx.perps,
+            self._ctx.signer,
+            credentials,
+            expires_in,
+        )
         session = PerpsSession(
             builder_attribution=builder_attribution,
             include_builder_fills=include_builder_fills,
             owner_signer=self._ctx.signer,
-            chain_id=self._ctx.environment_config.chain_id,
-            credentials=resolved,
-            rest_url=self._ctx.environment_config.perps_url,
-            ws_url=self._ctx.environment_config.perps_ws_url,
+            chain_id=environment.chain_id,
+            credential=resolved,
+            rest_url=environment.perps_url,
+            account_ws_url=environment.perps_account_ws_url,
+            order_ws_url=environment.perps_order_ws_url,
             logger=self._streams_logger,
             on_close=self._perps_sessions.discard,
         )
         self._perps_sessions.add(session)
         try:
-            await session.open()
+            return await session.open()
         except BaseException:
             await session.close()
             raise
-        return session
 
-    async def revoke_perps_credentials(self, *, proxy: str) -> None:
-        """Experimental: This API may change in a breaking way in any release,
-        including patch releases.
+    async def revoke_perps_credentials(self, *, credentials: object) -> None:
+        """Revoke a saved v2 delegation using its session key.
 
-        Revoke delegated Perps session credentials by proxy address.
-
-        The revocation is signed by the owner account and also works for
-        credentials that are not currently in use.
+        Experimental: may change in a breaking way in any release, including patch releases.
         """
         await _perps_credentials.revoke_credentials(
             self._ctx.perps,
-            signer=self._ctx.signer,
-            chain_id=self._ctx.environment_config.chain_id,
-            proxy=proxy,
+            owner=self._ctx.signer.address,
+            credentials=credentials,
         )
 
     async def deposit_to_perps(

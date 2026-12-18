@@ -19,6 +19,33 @@ DecimalInput = Decimal | int | float | str
 """Decimal-valued input accepted for Perps prices and quantities."""
 
 
+@dataclass(frozen=True, slots=True)
+class PerpsOrderTarget:
+    """Cancel a server-issued order in its instrument."""
+
+    instrument_id: int
+    order_id: int
+
+    def __post_init__(self) -> None:
+        if type(self.instrument_id) is not int or not 0 <= self.instrument_id < 2**32:
+            raise UserInputError("instrument_id must be a uint32")
+        if type(self.order_id) is not int or not 0 <= self.order_id < 2**64:
+            raise UserInputError("order_id must be a uint64")
+
+
+@dataclass(frozen=True, slots=True)
+class PerpsClientOrderTarget:
+    """Cancel a client order ID in its instrument."""
+
+    instrument_id: int
+    client_order_id: str
+
+    def __post_init__(self) -> None:
+        if type(self.instrument_id) is not int or not 0 <= self.instrument_id < 2**32:
+            raise UserInputError("instrument_id must be a uint32")
+        validate_client_order_id(self.client_order_id)
+
+
 @dataclass(frozen=True, slots=True, kw_only=True)
 class PerpsCancelRetryOptions:
     """Bounds automatic retries for transient Perps cancellation rejections."""
@@ -361,6 +388,8 @@ class PerpsLeverageUpdate:
 
 __all__ = [
     "DecimalInput",
+    "PerpsOrderTarget",
+    "PerpsClientOrderTarget",
     "PerpsCancelRetryOptions",
     "PerpsLeverageUpdate",
     "PerpsOrderRequest",

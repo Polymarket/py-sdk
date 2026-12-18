@@ -142,8 +142,8 @@ class PerpsInstrument(BaseModel):
     liquidation_fee: Decimal
     max_order_count: int
     min_notional: Decimal
-    max_market_notional: Decimal
-    max_limit_notional: Decimal
+    max_market_notional: Decimal | None
+    max_limit_notional: Decimal | None
     max_leverage: int
     isolated_only: bool
     risk_tiers: tuple[PerpsRiskTier, ...]
@@ -231,11 +231,11 @@ class PerpsTickerUpdate(BaseModel):
     instrument_id: PerpsInstrumentId = Field(validation_alias="iid")
     index_price: Decimal = Field(validation_alias="idx")
     mark_price: Decimal = Field(validation_alias="mark")
-    last_price: Decimal = Field(validation_alias="last")
-    mid_price: Decimal = Field(validation_alias="mid")
+    last_price: Decimal | None = Field(validation_alias="last")
+    mid_price: Decimal | None = Field(validation_alias="mid")
     open_interest: Decimal = Field(validation_alias="oi")
     funding_rate: Decimal = Field(validation_alias="fr")
-    next_funding: datetime = Field(validation_alias="nxf")
+    next_funding: datetime | None = Field(validation_alias="nxf")
 
     @field_validator(
         "index_price",
@@ -253,7 +253,7 @@ class PerpsTickerUpdate(BaseModel):
     @field_validator("next_funding", mode="before")
     @classmethod
     def _parse_next_funding(cls, value: object) -> object:
-        return _require_epoch_ms(value)
+        return _parse_epoch_ms(value)
 
 
 def _candle_from_tuple(value: object) -> object:
@@ -357,7 +357,7 @@ class PerpsBook(BaseModel):
 
 
 class PerpsBookUpdate(BaseModel):
-    """Streaming order book delta for a Perps instrument."""
+    """Streaming 20-level order book snapshot for a Perps instrument."""
 
     instrument_id: PerpsInstrumentId
     bids: tuple[PerpsBookLevel, ...] = Field(validation_alias=AliasChoices("bids", "b"))
@@ -493,12 +493,18 @@ class PerpsInstrumentFeeSchedule(BaseModel):
         return _coerce_decimalish(value)
 
 
+class PerpsStreamCandle(PerpsCandle):
+    """A streaming bar with its server-reported close flag."""
+
+    closed: bool
+
+
 class PerpsCandleBatch(BaseModel):
     """Streaming candle batch for one instrument and interval."""
 
     instrument_id: PerpsInstrumentId
     interval: Literal["1m", "5m", "15m", "1h", "4h", "1d", "1w"]
-    candles: tuple[PerpsCandle, ...]
+    candles: tuple[PerpsStreamCandle, ...]
 
 
 __all__ = [

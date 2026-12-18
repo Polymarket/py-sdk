@@ -10,7 +10,6 @@ from polymarket.models.base import BaseModel
 from polymarket.models.perps._validators import (
     _parse_epoch_ms,  # pyright: ignore[reportPrivateUsage]
     _parse_event_horizon,  # pyright: ignore[reportPrivateUsage]
-    _require_epoch_ms,  # pyright: ignore[reportPrivateUsage]
 )
 from polymarket.models.perps.account import PerpsBalance, PerpsFundingPayment, PerpsPortfolio
 from polymarket.models.perps.builder_events import PerpsBuilderFillEvent
@@ -66,7 +65,7 @@ class _PerpsEventEnvelope(BaseModel):
     @field_validator("timestamp", mode="before", check_fields=False)
     @classmethod
     def _validate_timestamp(cls, value: object) -> object:
-        return _require_epoch_ms(value)
+        return _parse_epoch_ms(value)
 
 
 class PerpsTradeEvent(_PerpsEventEnvelope):
@@ -75,8 +74,9 @@ class PerpsTradeEvent(_PerpsEventEnvelope):
     topic: Literal["perps.trades"] = "perps.trades"
     type: Literal["trade"]
     channel: str
-    timestamp: datetime
+    timestamp: datetime | None
     sequence: int
+    omitted: int
     payload: list[PerpsTrade]
 
 
@@ -92,12 +92,12 @@ class PerpsBboEvent(_PerpsEventEnvelope):
 
 
 class PerpsBookEvent(_PerpsEventEnvelope):
-    """An order book delta for a subscribed instrument."""
+    """An 20-level order book snapshot for a subscribed instrument."""
 
     topic: Literal["perps.book"] = "perps.book"
     type: Literal["book"]
     channel: str
-    timestamp: datetime
+    timestamp: datetime | None
     sequence: int
     payload: PerpsBookUpdate
 
@@ -131,6 +131,7 @@ class PerpsCandleEvent(_PerpsEventEnvelope):
     type: Literal["candle"]
     channel: str
     timestamp: datetime
+    status: Literal["pending", "ready"]
     sequence: int
     payload: PerpsCandleBatch
 

@@ -4,6 +4,15 @@ from decimal import Decimal
 from polymarket.models.perps.types import PerpsKnownInstrumentCategory
 
 
+def parse_uint64(value: object) -> int:
+    if isinstance(value, str) and value.isascii() and value.isdecimal() and len(value) <= 20:
+        if value == "0" or not value.startswith("0"):
+            value = int(value)
+    if type(value) is not int or not 0 <= value < 2**64:
+        raise ValueError("expected an unsigned 64-bit integer")
+    return value
+
+
 def _parse_instrument_category(value: object) -> object:
     if not isinstance(value, str) or not value:
         raise ValueError("expected a nonempty instrument category")

@@ -67,6 +67,12 @@ class SubscriptionRegistry(Generic[Sub, Event, State]):
             if matched:
                 entry.handle._push(event)
 
+    def end_where(self, matches: Callable[[Sub], bool], error: BaseException) -> None:
+        for entry in self._entries.copy():
+            if matches(entry.sub):
+                self._entries.remove(entry)
+                entry.handle._end(error)
+
     def end_all(self, error: BaseException | None = None) -> None:
         for entry in self._entries:
             entry.handle._end(error)

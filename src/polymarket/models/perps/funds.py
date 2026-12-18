@@ -2,8 +2,9 @@
 
 from datetime import datetime
 from decimal import Decimal
+from typing import Any
 
-from pydantic import Field, field_validator
+from pydantic import Field, field_validator, model_validator
 
 from polymarket.models.base import BaseModel
 from polymarket.models.perps._validators import (
@@ -11,6 +12,7 @@ from polymarket.models.perps._validators import (
     _parse_epoch_ms,  # pyright: ignore[reportPrivateUsage]
     _parse_tx_hash,  # pyright: ignore[reportPrivateUsage]
     _require_epoch_ms,  # pyright: ignore[reportPrivateUsage]
+    parse_uint64,
 )
 from polymarket.models.perps.types import (
     PerpsDepositStatus,
@@ -27,17 +29,46 @@ class PerpsInternalTransfer(BaseModel):
     """One settled collateral transfer, with an exact amount in token units."""
 
     transfer_id: PerpsInternalTransferId = Field(strict=True, ge=0)
-    type: PerpsInternalTransferType
-    asset: str
-    amount: Decimal
+    type: PerpsInternalTransferType | None
+    asset_id: int
+    amount_atoms: int = Field(strict=True, ge=0, lt=2**256)
+    amount: Decimal | None
     direction: PerpsInternalTransferDirection
-    counterparty: str
+    counterparty: str | None
     label: str | None = None
     created_at: datetime = Field(validation_alias="created_timestamp")
+
+    @model_validator(mode="before")
+    @classmethod
+    def _from_activity(cls, raw: Any) -> Any:
+        if not isinstance(raw, dict) or "kind" not in raw:
+            return raw
+        if raw["kind"] != "transfers" or raw["direction"] not in ("incoming", "outgoing"):
+            raise ValueError("expected an internal transfer")
+        atoms = raw["amount_atoms"]
+        if (
+            not isinstance(atoms, str)
+            or not atoms.isascii()
+            or not atoms.isdecimal()
+            or len(atoms) > 78
+        ):
+            raise ValueError("invalid transfer amount in atoms")
+        return {
+            **raw,
+            "transfer_id": parse_uint64(raw["event_id"]),
+            "amount_atoms": int(atoms),
+            "created_timestamp": parse_uint64(raw["timestamp_ns"]) // 1000000,
+            "type": raw.get("type"),
+            "amount": raw.get("amount"),
+            "counterparty": raw.get("counterparty"),
+            "direction": "in" if raw["direction"] == "incoming" else "out",
+        }
 
     @field_validator("type", mode="before")
     @classmethod
     def _parse_type(cls, value: object) -> object:
+        if value is None:
+            return None
         if not isinstance(value, str) or not value:
             raise ValueError("expected a nonempty transfer classification")
         try:

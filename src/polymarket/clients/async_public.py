@@ -679,7 +679,8 @@ class AsyncPublicClient:
             from polymarket._internal.streams.perps.market import PerpsMarketStreamManager
 
             self._perps_manager = PerpsMarketStreamManager(
-                url=self._ctx.environment_config.perps_ws_url,
+                api=self._ctx.perps,
+                url=self._ctx.environment_config.perps_account_ws_url,
                 logger=self._streams_logger,
             )
         return self._perps_manager

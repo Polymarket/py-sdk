@@ -1,3 +1,5 @@
+from typing import Any
+
 """Perps account models."""
 
 from collections.abc import Sequence
@@ -12,6 +14,7 @@ from polymarket.models.perps._validators import (
     _coerce_decimalish,  # pyright: ignore[reportPrivateUsage]
     _parse_auto_cancel_deadline,  # pyright: ignore[reportPrivateUsage]
     _require_epoch_ms,  # pyright: ignore[reportPrivateUsage]
+    parse_uint64,
 )
 from polymarket.models.perps.types import (
     PerpsEntityId,
@@ -20,7 +23,7 @@ from polymarket.models.perps.types import (
 )
 
 # Proxy key expiries above this magnitude are nanoseconds; convert to ms.
-_MAX_EPOCH_MS = 2**53 - 1
+
 
 
 class PerpsBalance(BaseModel):
@@ -97,16 +100,18 @@ class PerpsPosition(BaseModel):
     initial_margin: Decimal
     maintenance_margin: Decimal
     position_value: Decimal
-    liquidation_price: Decimal
+    liquidation_price: Decimal | None
     unrealized_pnl: Decimal
     return_on_equity: Decimal
     cumulative_funding: Decimal
-    adl_index: Literal[0, 1, 2, 3]
+    adl_index: Literal[0, 1, 2, 3] | None
     """Auto-deleveraging risk tier; higher values indicate higher risk."""
 
     @field_validator("adl_index", mode="before")
     @classmethod
     def _parse_adl_index(cls, value: object) -> object:
+        if value is None:
+            return None
         if isinstance(value, bool) or not isinstance(value, int):
             raise ValueError("ADL index must be an integer tier")
         return value
@@ -125,7 +130,7 @@ class PerpsPosition(BaseModel):
     )
     @classmethod
     def _parse_decimal(cls, value: object) -> object:
-        return _coerce_decimalish(value)
+        return None if value is None else _coerce_decimalish(value)
 
 
 class PerpsMarginSummary(BaseModel):
@@ -195,6 +200,35 @@ class PerpsFundingPayment(BaseModel):
         return _require_epoch_ms(value)
 
 
+class PerpsFundingPeriodPayment(BaseModel):
+    """Payment for one inclusive funding period."""
+
+    id: PerpsFundingPaymentId
+    period_id: int
+    instrument_id: PerpsInstrumentId
+    size: Decimal
+    funding_asset: str
+    funding: Decimal
+    period_rate: Decimal
+    timestamp: datetime
+
+    @model_validator(mode="before")
+    @classmethod
+    def _from_payment(cls, raw: Any) -> Any:
+        if not isinstance(raw, dict) or "kind" not in raw:
+            return raw
+        if raw["kind"] != "payment":
+            raise ValueError("expected a funding payment")
+        return {
+            **raw,
+            "period_id": parse_uint64(raw["period_id"]),
+            "funding_asset": raw["asset"],
+            "timestamp": _require_epoch_ms(parse_uint64(raw["timestamp_ns"]) // 1_000_000),
+            "funding": Decimal(f"{int(raw['payment_atoms'])}e-6"),
+            "period_rate": Decimal(f"{int(raw['rate_nano'])}e-9"),
+        }
+
+
 class PerpsAccountConfig(BaseModel):
     """Leverage configuration for one instrument."""
 
@@ -212,6 +246,11 @@ class PerpsEquityPoint(BaseModel):
     @model_validator(mode="before")
     @classmethod
     def _from_tuple(cls, data: object) -> object:
+        if isinstance(data, dict) and "timestamp_ns" in data:
+            return {
+                "timestamp": parse_uint64(data["timestamp_ns"]) // 1000000,
+                "equity": data["equity"],
+            }
         if not isinstance(data, (list, tuple)):
             return data
         entries = cast("Sequence[object]", data)
@@ -239,6 +278,8 @@ class PerpsPnlPoint(BaseModel):
     @model_validator(mode="before")
     @classmethod
     def _from_tuple(cls, data: object) -> object:
+        if isinstance(data, dict) and "timestamp_ns" in data:
+            return {"timestamp": parse_uint64(data["timestamp_ns"]) // 1000000, "pnl": data["net"]}
         if not isinstance(data, (list, tuple)):
             return data
         entries = cast("Sequence[object]", data)
@@ -257,45 +298,16 @@ class PerpsPnlPoint(BaseModel):
         return _coerce_decimalish(value)
 
 
-def _normalize_proxy_expiry(value: object) -> object:
-    if isinstance(value, bool) or not isinstance(value, int):
-        return value
-    if value > _MAX_EPOCH_MS:
-        return value // 1_000_000
-    return value
-
-
-class PerpsProxyKey(BaseModel):
-    """One delegated Perps session key registered for the account."""
-
-    proxy: str
-    label: str | None = None
-    expires_at: datetime = Field(validation_alias="expiry")
-
-    @field_validator("expires_at", mode="before")
-    @classmethod
-    def _parse_expiry(cls, value: object) -> object:
-        return _require_epoch_ms(_normalize_proxy_expiry(value))
-
-
-class PerpsCredentialsInfo(BaseModel):
-    """Delegated session keys registered for a signer account."""
-
-    address: str
-    keys: tuple[PerpsProxyKey, ...]
-
-
 __all__ = [
     "PerpsAccountConfig",
     "PerpsAccountStats",
     "PerpsAutoCancelStatus",
     "PerpsBalance",
-    "PerpsCredentialsInfo",
     "PerpsEquityPoint",
     "PerpsFundingPayment",
+    "PerpsFundingPeriodPayment",
     "PerpsMarginSummary",
     "PerpsPnlPoint",
     "PerpsPortfolio",
     "PerpsPosition",
-    "PerpsProxyKey",
 ]

@@ -11,6 +11,7 @@ from websockets.asyncio.client import ClientConnection
 from websockets.asyncio.client import connect as ws_connect
 from websockets.exceptions import ConnectionClosed, WebSocketException
 from websockets.protocol import State
+from websockets.typing import Subprotocol
 
 from polymarket._internal.ws.heartbeat import Heartbeat, NoopHeartbeat
 from polymarket.errors import TransportError
@@ -74,6 +75,7 @@ class AsyncWebSocketConnection:
         on_connection_lost: OnConnectionLost,
         on_error: OnError,
         headers: Mapping[str, str] | None = None,
+        subprotocol: str | None = None,
     ) -> ConnectResult:
         existing = self._socket
         if existing is not None:
@@ -91,6 +93,7 @@ class AsyncWebSocketConnection:
                 on_connection_lost=on_connection_lost,
                 on_error=on_error,
                 headers=headers,
+                subprotocol=subprotocol,
             )
         )
         self._connecting = task
@@ -108,17 +111,22 @@ class AsyncWebSocketConnection:
         on_connection_lost: OnConnectionLost,
         on_error: OnError,
         headers: Mapping[str, str] | None,
+        subprotocol: str | None,
     ) -> ConnectResult:
         additional_headers = dict(headers) if headers else None
         try:
             socket = await ws_connect(
                 url,
                 additional_headers=additional_headers,
+                subprotocols=[Subprotocol(subprotocol)] if subprotocol else None,
                 open_timeout=self._open_timeout_s,
                 close_timeout=self._close_timeout_s,
             )
         except (OSError, TimeoutError, WebSocketException) as error:
             raise TransportError(str(error) or f"WebSocket connection failed: {url}") from error
+        if subprotocol and socket.subprotocol != subprotocol:
+            await socket.close()
+            raise TransportError("WebSocket subprotocol negotiation failed")
         self._socket = socket
         self._on_connection_lost = on_connection_lost
         self._on_error = on_error

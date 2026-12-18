@@ -28,6 +28,8 @@ classifiers = [
   "Typing :: Typed",
 ]
 dependencies = [
+  "blake3>=1,<2",
+  "cryptography>=43",
   "eth-abi>=5,<6",
   "eth-account>=0.13,<1",
   "eth-utils>=4,<6",

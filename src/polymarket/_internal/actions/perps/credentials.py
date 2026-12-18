@@ -1,174 +1,225 @@
-"""Perps delegated credentials lifecycle."""
+"""Wallet authorization and Ed25519 proofs for the retail account."""
 
+from __future__ import annotations
+
+import json
+import re
 import secrets
+import struct
+from collections.abc import Mapping
 from datetime import UTC, datetime, timedelta
-from typing import cast
+from typing import Any
 
+import httpx
+from blake3 import blake3
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from eth_account import Account
+from eth_account.messages import encode_typed_data
 from eth_account.signers.local import LocalAccount
+from eth_utils.crypto import keccak
+from eth_keys.exceptions import BadSignature
+from pydantic import ValidationError
 
-from polymarket._internal.actions.perps.paging import as_json_dict
-from polymarket._internal.actions.perps.signing import (
-    build_perps_create_proxy_typed_data,
-    now_ms,
-    random_perps_salt,
-    sign_owner_typed_data,
-    sign_perps_op,
-)
+from polymarket._internal.actions.perps.signing import now_ms, sign_owner_typed_data
 from polymarket.clients._transport import AsyncTransport
-from polymarket.errors import (
-    RequestRejectedError,
-    UnexpectedResponseError,
-    UserInputError,
-)
-from polymarket.models.perps.account import PerpsCredentialsInfo
+from polymarket.errors import UnexpectedResponseError, UserInputError
 from polymarket.models.perps.credentials import PerpsCredentials
 
 DEFAULT_CREDENTIAL_TTL = timedelta(days=7)
-
-
-def credential_headers(credentials: PerpsCredentials) -> dict[str, str]:
-    return {
-        "POLYMARKET-PROXY": credentials.proxy,
-        "POLYMARKET-SECRET": credentials.secret,
-    }
-
-
-async def create_credentials(
-    perps: AsyncTransport,
-    *,
-    signer: LocalAccount,
-    chain_id: int,
-    expires_in: timedelta,
-    label: str | None,
-) -> PerpsCredentials:
-    if expires_in <= timedelta(0):
-        raise UserInputError("expires_in must be positive")
-    if label is not None and not label:
-        raise UserInputError("label must be non-empty when provided")
-    private_key = "0x" + secrets.token_bytes(32).hex()
-    proxy = cast(LocalAccount, Account.from_key(private_key)).address
-    timestamp = now_ms()
-    expires_at_ms = timestamp + int(expires_in.total_seconds() * 1000)
-    salt = random_perps_salt()
-    signature = sign_owner_typed_data(
-        signer,
-        build_perps_create_proxy_typed_data(
-            chain_id=chain_id,
-            proxy=proxy,
-            expires_at_ms=expires_at_ms,
-            salt=salt,
-            timestamp_ms=timestamp,
-        ),
-        what="Perps proxy credentials request",
-    )
-    body: dict[str, object] = {
-        "op": {
-            "type": "createProxy",
-            "args": {"expiry": expires_at_ms, "owner": signer.address, "proxy": proxy},
-        },
-        "salt": salt,
-        "sig": signature,
-        "ts": timestamp,
-    }
-    if label is not None:
-        body["label"] = label
-    response = as_json_dict(await perps.post_json("/v1/account/proxy", json=body))
-    secret = response.get("secret") if response is not None else None
-    if not isinstance(secret, str) or not secret:
-        raise UnexpectedResponseError("Perps credentials response did not match expected shape")
-    credentials = PerpsCredentials(
-        proxy=proxy,
-        private_key=private_key,
-        secret=secret,
-        expires_at=datetime.fromtimestamp(expires_at_ms / 1000, tz=UTC),
-    )
-    return await validate_credentials(perps, signer_address=signer.address, credentials=credentials)
-
-
-async def resume_credentials(
-    perps: AsyncTransport,
-    *,
-    signer_address: str,
-    credentials: PerpsCredentials,
-) -> PerpsCredentials:
-    try:
-        derived = cast(LocalAccount, Account.from_key(credentials.private_key)).address
-    except (ValueError, TypeError) as error:
-        raise UserInputError(f"Invalid Perps credentials private key: {error}") from error
-    if derived.lower() != credentials.proxy.lower():
-        raise UserInputError("Perps credentials private key does not match the proxy address.")
-    return await validate_credentials(perps, signer_address=signer_address, credentials=credentials)
-
-
-async def validate_credentials(
-    perps: AsyncTransport,
-    *,
-    signer_address: str,
-    credentials: PerpsCredentials,
-) -> PerpsCredentials:
-    response = PerpsCredentialsInfo.parse_response(
-        await perps.get_json("/v1/account/credentials", headers=credential_headers(credentials))
-    )
-    if response.address.lower() != signer_address.lower():
-        raise UnexpectedResponseError("Perps credentials belong to a different signer account.")
-    proxy_key = next(
-        (key for key in response.keys if key.proxy.lower() == credentials.proxy.lower()),
-        None,
-    )
-    if proxy_key is None:
-        raise UnexpectedResponseError("Perps credentials were not returned by the API.")
-    if proxy_key.expires_at <= datetime.now(tz=UTC):
-        raise UnexpectedResponseError("Perps credentials are expired.")
-    return credentials.model_copy(update={"expires_at": proxy_key.expires_at})
-
-
-async def revoke_credentials(
-    perps: AsyncTransport,
-    *,
-    signer: LocalAccount,
-    chain_id: int,
-    proxy: str,
-) -> None:
-    if not isinstance(proxy, str) or not proxy.startswith("0x") or len(proxy) != 42:  # pyright: ignore[reportUnnecessaryIsInstance]
-        raise UserInputError(f"proxy must be an EVM address, got {proxy!r}")
-    salt = random_perps_salt()
-    timestamp = now_ms()
-    signature = sign_perps_op(
-        signer,
-        chain_id=chain_id,
-        op=["deleteProxy", [proxy]],
-        salt=salt,
-        timestamp_ms=timestamp,
-    )
-    response = as_json_dict(
-        await perps.delete_json(
-            "/v1/account/proxy",
-            json={
-                "op": {"type": "deleteProxy", "args": {"proxy": proxy}},
-                "salt": salt,
-                "sig": signature,
-                "ts": timestamp,
-            },
-        )
-    )
-    if response is None or response.get("status") not in ("ok", "err"):
-        raise UnexpectedResponseError(
-            "Perps credentials revocation response did not match expected shape"
-        )
-    if response["status"] == "err":
-        error = response.get("error")
-        raise RequestRejectedError(
-            str(error) if error else "Perps credentials revocation was rejected.",
-            status=200,
-        )
-
-
-__all__ = [
-    "DEFAULT_CREDENTIAL_TTL",
-    "create_credentials",
-    "credential_headers",
-    "resume_credentials",
-    "revoke_credentials",
-    "validate_credentials",
+_EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
+_DELEGATION_FIELDS = [
+    {"name": "accountId", "type": "uint32"},
+    {"name": "sessionPublicKey", "type": "bytes32"},
+    {"name": "expiresAtUnixMs", "type": "uint64"},
+    {"name": "nonce", "type": "uint64"},
+    {"name": "scope", "type": "uint32"},
 ]
+
+
+async def signing_domain(api: AsyncTransport) -> dict[str, Any]:
+    domain = await api.get_json("/v1/info/auth")
+    if not (
+        isinstance(domain, dict)
+        and domain.get("name") == "Polymarket Matchbox"
+        and domain.get("version") == "1"
+        and isinstance(domain.get("chainId"), str)
+        and re.fullmatch(r"[1-9][0-9]{0,15}", domain["chainId"])
+        and isinstance(domain.get("salt"), str)
+        and re.fullmatch(r"0x0{48}[0-9a-fA-F]{16}", domain["salt"])
+        and int(domain["salt"], 16) != 0
+    ):
+        raise UnexpectedResponseError("Invalid Perps signing domain")
+    return {
+        "name": domain["name"],
+        "version": "1",
+        "chainId": int(domain["chainId"]),
+        "salt": domain["salt"],
+    }
+
+
+def _typed(
+    domain: dict[str, Any], name: str, fields: list[dict[str, str]], message: dict[str, Any]
+) -> dict[str, Any]:
+    return {"domain": domain, "primaryType": name, "types": {name: fields}, "message": message}
+
+
+def _consent(
+    domain: dict[str, Any], account: int, public: bytes, expiry: int, nonce: int, scope: int
+) -> dict[str, Any]:
+    return _typed(
+        domain,
+        "MatchboxSessionDelegation",
+        _DELEGATION_FIELDS,
+        {
+            "accountId": account,
+            "sessionPublicKey": public,
+            "expiresAtUnixMs": expiry,
+            "nonce": nonce,
+            "scope": scope,
+        },
+    )
+
+
+class RetailCredential:
+    def __init__(self, saved: object, domain: dict[str, Any], owner: str) -> None:
+        try:
+            data = PerpsCredentials.model_validate(saved)
+        except ValidationError:
+            raise UserInputError("Invalid saved Perps credential") from None
+        self.expiry = (data.expires_at - _EPOCH) // timedelta(milliseconds=1)
+        if self.expiry <= now_ms():
+            raise UserInputError("Perps credentials have expired")
+        self.credentials = data
+        self.wal_identity = int(domain["salt"], 16)
+        self._key = Ed25519PrivateKey.from_private_bytes(bytes.fromhex(data.private_key[2:]))
+        self.public = self._key.public_key().public_bytes_raw()
+        message = encode_typed_data(
+            full_message=_consent(
+                domain, data.account_id, self.public, self.expiry, data.nonce, data.scope
+            )
+        )
+        self.digest = keccak(b"\x19" + message.version + message.header + message.body)
+        try:
+            recovered = Account.recover_message(message, signature=data.wallet_signature)
+        except (ValueError, TypeError, ArithmeticError, BadSignature):
+            raise UserInputError("Invalid Perps delegation signature") from None
+        if recovered.lower() != owner.lower():
+            raise UserInputError("Perps credentials do not match this wallet and deployment")
+
+    def authorization(
+        self,
+        method: str,
+        path: str,
+        content_hash: bytes,
+        *,
+        timestamp: int | None = None,
+        nonce: int | None = None,
+    ) -> str:
+        ts = now_ms() if timestamp is None else timestamp
+        if ts >= self.expiry:
+            raise UserInputError("Perps credentials have expired")
+        request_nonce = secrets.randbits(64) if nonce is None else nonce
+        m, p = method.encode(), path.encode()
+        c = self.credentials
+        payload = b"".join(
+            [
+                b"MBX-RETAIL-V1",
+                self.digest,
+                struct.pack("<IH", c.account_id, len(m)),
+                m,
+                struct.pack("<H", len(p)),
+                p,
+                content_hash,
+                struct.pack("<QQ", ts, request_nonce),
+            ]
+        )
+        return "Matchbox-Session " + ":".join(
+            map(
+                str,
+                (
+                    c.account_id,
+                    self.public.hex(),
+                    self.expiry,
+                    c.nonce,
+                    c.scope,
+                    c.wallet_signature[2:].lower(),
+                    ts,
+                    request_nonce,
+                    self._key.sign(payload).hex(),
+                ),
+            )
+        )
+
+    def write_proof(self, method: str, path: str, body: bytes) -> str:
+        return self.authorization(method, path, blake3(body).digest())
+
+    def account_proof(self, plane: str, wal: str, nonce: str) -> str:
+        if int(wal) != self.wal_identity:
+            raise UnexpectedResponseError("Account feed belongs to another deployment")
+        raw = b"MBX-PLANE-V1" + struct.pack("<QQ", int(plane, 16), int(wal)) + bytes.fromhex(nonce)
+        return self.authorization("SUBSCRIBE", "/account", blake3(raw).digest())
+
+    async def sign_request(self, request: httpx.Request) -> None:
+        path = request.url.path
+        if request.method == "GET" or (
+            request.method == "POST" and path == "/v1/info/position-snapshots"
+        ):
+            data = request.url.query if request.method == "GET" else request.content
+            proof = self.authorization(request.method, path, blake3(b"MBX-READ-V1" + data).digest())
+        else:
+            proof = self.write_proof(request.method, path, request.content)
+        request.headers["Authorization"] = proof
+
+
+async def open_credential(
+    api: AsyncTransport, signer: LocalAccount, saved: object, expires_in: timedelta | None
+) -> RetailCredential:
+    domain = await signing_domain(api)
+    if isinstance(saved, PerpsCredentials) or (
+        isinstance(saved, Mapping)
+        and ("wallet_signature" in saved or ("account_id" in saved and "private_key" in saved))
+    ):
+        return RetailCredential(saved, domain, signer.address)
+    ttl = DEFAULT_CREDENTIAL_TTL if expires_in is None else expires_in
+    if ttl < timedelta(milliseconds=1):
+        raise UserInputError("expires_in must be at least one millisecond")
+    resolution = sign_owner_typed_data(
+        signer, _typed(domain, "MatchboxAccountResolution", [], {}), what="Perps account resolution"
+    )
+    row = await api.get_json("/v1/accounts/resolve", params={"wallet_signature": resolution})
+    if (
+        not isinstance(row, dict)
+        or not isinstance(row.get("address"), str)
+        or (
+            row["address"].lower().removeprefix("0x") != signer.address.lower().removeprefix("0x")
+            or type(row.get("account_id")) is not int
+            or not 0 < row["account_id"] < 2**32
+        )
+    ):
+        raise UnexpectedResponseError("No resolved Perps account for this signer")
+    expiry = now_ms() + ttl // timedelta(milliseconds=1)
+    key = Ed25519PrivateKey.generate()
+    nonce = secrets.randbits(64)
+    scope = 1 | 2 | 8 | 64
+    consent = _consent(
+        domain, row["account_id"], key.public_key().public_bytes_raw(), expiry, nonce, scope
+    )
+    data = PerpsCredentials(
+        account_id=row["account_id"],
+        private_key="0x" + key.private_bytes_raw().hex(),
+        expires_at=_EPOCH + timedelta(milliseconds=expiry),
+        nonce=nonce,
+        scope=scope,
+        wallet_signature=sign_owner_typed_data(signer, consent, what="Perps delegation"),
+    )
+    return RetailCredential(data, domain, signer.address)
+
+
+async def revoke_credentials(api: AsyncTransport, *, owner: str, credentials: object) -> None:
+    credential = RetailCredential(credentials, await signing_domain(api), owner)
+    path = "/v1/account/credentials/delete"
+    body = {"digest": credential.digest.hex()}
+    proof = credential.write_proof("POST", path, json.dumps(body, separators=(",", ":")).encode())
+    reply = await api.post_json(path, json=body, headers={"Authorization": proof})
+    if not isinstance(reply, dict) or reply.get("ok") is not True:
+        raise UnexpectedResponseError("Perps credential revocation was not confirmed")

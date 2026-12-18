@@ -1,8 +1,7 @@
 # pyright: reportPrivateUsage=false
 """Live Perps integration tests.
 
-Mirrors the TypeScript SDK Perps integration suite. All metered tests run
-against production Perps with the Deposit Wallet configured in ``.env``.
+Run against the configured Perps deployment and pre-funded signer.
 
 Metered side effects:
 - ``test_deposits_and_withdraws_the_same_perps_amount`` approves collateral,
@@ -33,7 +32,8 @@ from polymarket import (
     RequestRejectedError,
 )
 from polymarket._internal.environment import get_environment_config
-from polymarket.errors import UnexpectedResponseError
+from polymarket.errors import UnexpectedResponseError, UserInputError
+from polymarket.models.perps import PerpsOrderTarget
 from polymarket.perps import PerpsSession
 from polymarket.streams import PerpsBookSpec
 
@@ -100,38 +100,39 @@ async def _wait_for_confirmed_deposit(session: PerpsSession, *, hash: str, amoun
 
 
 @pytest.mark.integration
-async def test_public_perps_reads() -> None:
-    async with AsyncPublicClient() as client:
-        instruments = await client.fetch_perps_instruments()
-        assert instruments
-        instrument = instruments[0]
-        ticker = await client.fetch_perps_ticker(instrument_id=instrument.id)
-        assert ticker.mark_price > 0
-        book = await client.fetch_perps_book(instrument_id=instrument.id, depth=10)
-        assert book.instrument_id == instrument.id
-        fees = await client.fetch_perps_fees()
-        assert fees
-        assert fees[0].tiers
-        candles = await client.list_perps_candles(
-            instrument_id=instrument.id, interval="1h"
-        ).first_page()
-        assert candles.items
+async def test_public_perps_reads(public_client: AsyncPublicClient) -> None:
+    client = public_client
+    instruments = await client.fetch_perps_instruments()
+    assert instruments
+    instrument = instruments[0]
+    ticker = await client.fetch_perps_ticker(instrument_id=instrument.id)
+    assert ticker.mark_price > 0
+    book = await client.fetch_perps_book(instrument_id=instrument.id, depth=10)
+    assert book.instrument_id == instrument.id
+    fees = await client.fetch_perps_fees()
+    assert fees
+    assert fees[0].tiers
+    candles = await client.list_perps_candles(
+        instrument_id=instrument.id, interval="1h"
+    ).first_page()
+    assert candles.items
 
 
 @pytest.mark.integration
-async def test_perps_book_subscription_receives_an_event() -> None:
-    async with AsyncPublicClient() as client:
-        instruments = await client.fetch_perps_instruments()
-        assert instruments
-        handle = await client.subscribe(PerpsBookSpec(instrument_id=instruments[0].id))
-        async with handle:
-            event = await asyncio.wait_for(handle.__anext__(), timeout=30.0)
-            assert event.topic == "perps.book"
-            assert event.payload.instrument_id == instruments[0].id
+async def test_perps_book_subscription_receives_an_event(public_client: AsyncPublicClient) -> None:
+    client = public_client
+    instruments = await client.fetch_perps_instruments()
+    assert instruments
+    handle = await client.subscribe(PerpsBookSpec(instrument_id=instruments[0].id))
+    async with handle:
+        event = await asyncio.wait_for(handle.__anext__(), timeout=30.0)
+        assert event.topic == "perps.book"
+        assert event.payload.instrument_id == instruments[0].id
 
 
 @pytest.mark.integration
 @pytest.mark.metered
+@pytest.mark.skip(reason="Retail staging accounts are funded directly")
 async def test_deposits_and_withdraws_the_same_perps_amount(
     relayer_enabled_deposit_wallet_client: AsyncSecureClient,
 ) -> None:
@@ -168,10 +169,10 @@ async def test_creates_delegated_perps_credentials_with_the_default_expiry(
     session = await deposit_wallet_client.open_perps_session()
     try:
         credentials = session.credentials
-        assert credentials.proxy.startswith("0x") and len(credentials.proxy) == 42
+        assert credentials.account_id > 0
         assert credentials.private_key.startswith("0x")
         assert len(credentials.private_key) == 66
-        assert credentials.secret
+        assert len(credentials.wallet_signature) == 132
         assert credentials.expires_at >= started_at + DEFAULT_PERPS_CREDENTIAL_TTL
         assert credentials.expires_at <= datetime.now(tz=UTC) + DEFAULT_PERPS_CREDENTIAL_TTL
     finally:
@@ -199,7 +200,9 @@ async def test_places_and_cancels_one_perps_order(
         assert placement.order.instrument_id == instrument.id
         assert placement.order.side == "BUY"
 
-        result = await session.cancel_order(order_id=placement.order.id)
+        result = await session.cancel_order(
+            instrument_id=instrument.id, order_id=placement.order.id
+        )
         assert result.status == "ok"
     finally:
         await session.close()
@@ -244,7 +247,9 @@ async def test_places_and_cancels_all_perps_orders_for_one_instrument(
     finally:
         if order_ids:
             with contextlib.suppress(Exception):
-                await session.cancel_orders(order_ids=order_ids)
+                await session.cancel_orders(
+                    orders=[PerpsOrderTarget(instrument.id, oid) for oid in order_ids]
+                )
         await session.close()
 
 
@@ -278,7 +283,9 @@ async def test_places_and_cancels_one_perps_order_with_tp_sl(
         assert placement.tp_sl.stop_loss is not None
         assert placement.tp_sl.stop_loss.order_id > 0
 
-        result = await session.cancel_order(order_id=placement.order.id)
+        result = await session.cancel_order(
+            instrument_id=instrument.id, order_id=placement.order.id
+        )
         assert result.status == "ok"
     finally:
         await session.close()
@@ -422,7 +429,7 @@ async def test_revokes_delegated_perps_credentials(
     credentials = session.credentials
     await session.close()
 
-    await deposit_wallet_client.revoke_perps_credentials(proxy=credentials.proxy)
+    await deposit_wallet_client.revoke_perps_credentials(credentials=credentials)
 
     with pytest.raises((RequestRejectedError, UnexpectedResponseError)):
         await deposit_wallet_client.open_perps_session(credentials=credentials)
@@ -430,13 +437,13 @@ async def test_revokes_delegated_perps_credentials(
 
 @pytest.mark.integration
 @pytest.mark.metered
-async def test_rejects_delegated_perps_credentials_with_an_invalid_secret(
+async def test_rejects_delegated_perps_credentials_with_an_invalid_signature(
     deposit_wallet_client: AsyncSecureClient,
 ) -> None:
     session = await deposit_wallet_client.open_perps_session(expires_in=timedelta(minutes=30))
     try:
-        tampered = session.credentials.model_copy(update={"secret": "invalid-secret"})
-        with pytest.raises(RequestRejectedError):
+        tampered = {**session.credentials.model_dump(mode="json"), "wallet_signature": "invalid"}
+        with pytest.raises(UserInputError):
             await deposit_wallet_client.open_perps_session(credentials=tampered)
     finally:
         await session.close()

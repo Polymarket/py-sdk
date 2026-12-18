@@ -45,14 +45,14 @@ def _env_with_both(market_url: str, sports_url: str) -> Environment:
 
 
 def _env_with_perps_ws(url: str) -> Environment:
-    return _env_with(perps_ws_url=url)
+    return _env_with(perps_account_ws_url=url)
 
 
 def _env_with(
     *,
     clob_market_ws_url: str = PRODUCTION_CONFIG.clob_market_ws_url,
     sports_ws_url: str = PRODUCTION_CONFIG.sports_ws_url,
-    perps_ws_url: str = PRODUCTION_CONFIG.perps_ws_url,
+    perps_account_ws_url: str = PRODUCTION_CONFIG.perps_account_ws_url,
 ) -> Environment:
     return create_environment(
         name="test",
@@ -60,7 +60,7 @@ def _env_with(
             PRODUCTION_CONFIG,
             clob_market_ws_url=clob_market_ws_url,
             sports_ws_url=sports_ws_url,
-            perps_ws_url=perps_ws_url,
+            perps_account_ws_url=perps_account_ws_url,
         ),
     )
 

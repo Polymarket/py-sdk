@@ -7,6 +7,7 @@ can sign one and send the other.
 
 from __future__ import annotations
 
+import asyncio
 import secrets
 from collections.abc import Sequence
 from dataclasses import replace
@@ -14,7 +15,8 @@ from datetime import datetime
 from decimal import Decimal
 from typing import TYPE_CHECKING, Any, cast
 
-from polymarket.errors import RequestRejectedError, UserInputError
+from polymarket.errors import RequestRejectedError, UnexpectedResponseError, UserInputError
+from polymarket.errors import TimeoutError as SDKTimeoutError
 from polymarket.models.perps.builders import PerpsBuilderAttribution
 from polymarket.models.perps.events import PerpsOrderEvent, PerpsSessionEvent
 from polymarket.models.perps.orders import PerpsOrder, PerpsPostOrderAck
@@ -54,12 +56,12 @@ async def place_order(
     request: PerpsOrderRequest,
     *,
     take_profit: PerpsTpSlTrigger | None,
-    stop_loss: PerpsTpSlTrigger | PerpsTrailingStop | None,
+    stop_loss: PerpsTpSlTrigger | None,
     expires_at: datetime | int | None,
 ) -> PerpsOrderPlacement:
     if take_profit is not None and not isinstance(take_profit, PerpsTpSlTrigger):  # pyright: ignore[reportUnnecessaryIsInstance]
         raise UserInputError("take_profit requires a fixed-price trigger")
-    if stop_loss is not None and not isinstance(stop_loss, (PerpsTpSlTrigger, PerpsTrailingStop)):  # pyright: ignore[reportUnnecessaryIsInstance]
+    if stop_loss is not None and not isinstance(stop_loss, PerpsTpSlTrigger):  # pyright: ignore[reportUnnecessaryIsInstance]
         raise UserInputError("stop_loss requires an order trigger")
     builder_attribution = session.builder_attribution
     if request.client_order_id is None:
@@ -216,27 +218,51 @@ async def _place_orders_and_wait_for_update(
     group: PerpsTpSlScope | None,
     expires_at: datetime | int | None,
 ) -> tuple[list[PerpsOrderId], PerpsOrder]:
-    def matches(event: PerpsSessionEvent) -> bool:
-        return (
-            isinstance(event, PerpsOrderEvent) and event.payload.client_order_id == client_order_id
-        )
+    # Buffer matching updates until the receipt identifies the server order ID.
+    events: asyncio.Queue[PerpsOrderEvent] = asyncio.Queue(maxsize=128)
+    instrument = rows[0][0]
 
-    waiter = session._create_event_waiter(matches)  # pyright: ignore[reportPrivateUsage]
+    def observe(event: PerpsSessionEvent) -> bool:
+        if (
+            isinstance(event, PerpsOrderEvent)
+            and event.payload.instrument_id == instrument
+            and event.payload.client_order_id == client_order_id
+        ):
+            if events.full():
+                raise UnexpectedResponseError("Too many matching Perps events before receipt")
+            events.put_nowait(event)
+        return False
+
+    waiter = session._create_event_waiter(observe)
     try:
-        acks = await session._send_create_orders(  # pyright: ignore[reportPrivateUsage]
-            rows,
-            group=group,
-            expires_at=expires_at,
-        )
-        placed = [_expect_ok_ack(ack) for ack in acks]
-        event = await session._wait_for_event(  # pyright: ignore[reportPrivateUsage]
-            waiter,
-            timeout_s=_ORDER_PLACEMENT_UPDATE_TIMEOUT_S,
-        )
-        assert isinstance(event, PerpsOrderEvent)
-        return placed, event.payload
+        receipts = await session._send_create_orders(rows, group=group, expires_at=expires_at)
+        placed = [_expect_ok_ack(ack) for ack in receipts]
+        if len(placed) != len(rows):
+            raise UnexpectedResponseError("Incomplete Perps order receipt")
+
+        async def confirmed() -> PerpsOrder:
+            while True:
+                event = await events.get()
+                if event.payload.id == placed[0]:
+                    return event.payload
+
+        task = asyncio.create_task(confirmed())
+        try:
+            done, _ = await asyncio.wait(
+                [task, waiter.future],
+                timeout=_ORDER_PLACEMENT_UPDATE_TIMEOUT_S,
+                return_when=asyncio.FIRST_COMPLETED,
+            )
+            if task in done:
+                return placed, task.result()
+            if waiter.future in done:
+                waiter.future.result()
+            raise SDKTimeoutError("Perps order confirmation timed out")
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
     finally:
-        session._remove_event_waiter(waiter)  # pyright: ignore[reportPrivateUsage]
+        session._remove_event_waiter(waiter)
 
 
 async def _position_exit_buy(session: PerpsSession, instrument_id: int) -> bool:

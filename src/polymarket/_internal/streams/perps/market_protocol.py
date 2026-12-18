@@ -4,7 +4,6 @@ from typing import Any
 from polymarket.models.perps.events import (
     PerpsMarketEvent,
     PerpsTradeEvent,
-    parse_perps_market_events,
 )
 from polymarket.streams._specs import (
     PerpsBboSpec,
@@ -28,46 +27,26 @@ def channel_for(spec: PerpsSpec) -> str:
     if isinstance(spec, PerpsBookSpec):
         return f"book::{spec.instrument_id}"
     if isinstance(spec, PerpsCandlesSpec):
-        return f"klines::{spec.instrument_id}::{spec.interval}"
+        return f"candles::{spec.instrument_id}::{spec.interval}"
     if isinstance(spec, PerpsTickersSpec):
         return "tickers::all" if spec.instrument_id is None else f"tickers::{spec.instrument_id}"
     return "statistics::all" if spec.instrument_id is None else f"statistics::{spec.instrument_id}"
 
 
 def derive_state(specs: Iterable[PerpsSpec]) -> PerpsServerState:
-    channels: set[str] = set()
-    ticker_ids: set[int] = set()
-    statistic_ids: set[int] = set()
-    all_tickers = False
-    all_statistics = False
-    for spec in specs:
-        if isinstance(spec, PerpsTickersSpec):
-            if spec.instrument_id is None:
-                all_tickers = True
-            else:
-                ticker_ids.add(spec.instrument_id)
-        elif isinstance(spec, PerpsStatisticsSpec):
-            if spec.instrument_id is None:
-                all_statistics = True
-            else:
-                statistic_ids.add(spec.instrument_id)
-        else:
-            channels.add(channel_for(spec))
-    if all_tickers:
-        channels.add("tickers::all")
-    else:
-        channels.update(f"tickers::{instrument_id}" for instrument_id in ticker_ids)
-    if all_statistics:
-        channels.add("statistics::all")
-    else:
-        channels.update(f"statistics::{instrument_id}" for instrument_id in statistic_ids)
-    return frozenset(channels)
+    return frozenset(channel_for(spec) for spec in specs)
 
 
-def build_channel_frame(
-    *, request_id: int, operation: str, channels: Iterable[str]
-) -> dict[str, Any]:
-    return {"id": request_id, "req": operation, "chs": sorted(channels)}
+def build_channel_frame(*, request_id: int, operation: str, channel: str) -> dict[str, Any]:
+    name, market, *interval = channel.split("::")
+    frame: dict[str, Any] = {"op": operation, "request_id": request_id}
+    if name == "book" or market == "all":
+        frame["channel"] = channel
+    else:
+        frame.update(channel=name, market=int(market))
+        if interval:
+            frame["interval"] = interval[0]
+    return frame
 
 
 def diff_channels(before: PerpsServerState, after: PerpsServerState) -> tuple[list[str], list[str]]:
@@ -119,7 +98,3 @@ def match_for(spec: PerpsSpec) -> Callable[[PerpsMarketEvent], bool]:
         )
 
     return matches
-
-
-def parse_events(raw: object) -> tuple[list[PerpsMarketEvent], int]:
-    return parse_perps_market_events(raw)

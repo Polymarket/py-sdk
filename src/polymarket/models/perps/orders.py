@@ -13,6 +13,7 @@ from polymarket.models.perps._validators import (
     _parse_auto_cancel_deadline,  # pyright: ignore[reportPrivateUsage]
     _parse_tx_hash,  # pyright: ignore[reportPrivateUsage]
     _require_epoch_ms,  # pyright: ignore[reportPrivateUsage]
+    parse_uint64,
 )
 from polymarket.models.perps.builders import PerpsBuilderAttribution
 from polymarket.models.perps.chases import PerpsChaseId
@@ -75,6 +76,11 @@ class PerpsTpSlOrderFields(BaseModel):
 
 class PerpsOrder(BaseModel):
     """One Perps order."""
+
+    @field_validator("id", mode="before")
+    @classmethod
+    def _id(cls, value: object) -> object:
+        return None if value is None else parse_uint64(value)
 
     id: PerpsOrderId = Field(validation_alias=AliasChoices("order_id", "oid"))
     instrument_id: PerpsInstrumentId = Field(validation_alias=AliasChoices("instrument_id", "iid"))
@@ -139,6 +145,11 @@ class PerpsLiquidationDetails(BaseModel):
 
 class PerpsFill(BaseModel):
     """One fill on a Perps order for the account."""
+
+    @field_validator("trade_id", "order_id", mode="before")
+    @classmethod
+    def _id(cls, value: object) -> object:
+        return None if value is None else parse_uint64(value)
 
     trade_id: PerpsTradeId = Field(validation_alias=AliasChoices("trade_id", "tid"))
     order_id: PerpsOrderId = Field(validation_alias=AliasChoices("order_id", "oid"))
@@ -233,6 +244,11 @@ def _default_ack_error(data: object) -> object:
 class PerpsPostOrderAck(BaseModel):
     """Acknowledgement for one posted Perps order."""
 
+    @field_validator("order_id", mode="before")
+    @classmethod
+    def _id(cls, value: object) -> object:
+        return None if value is None else parse_uint64(value)
+
     status: Literal["ok", "err"]
     order_id: PerpsOrderId | None = Field(default=None, validation_alias="oid")
     client_order_id: str | None = Field(default=None, validation_alias="coid")
@@ -255,6 +271,11 @@ class PerpsPostOrderAck(BaseModel):
 class PerpsCancelOrderSuccess(BaseModel):
     """A successfully cancelled Perps order."""
 
+    @field_validator("order_id", mode="before")
+    @classmethod
+    def _id(cls, value: object) -> object:
+        return None if value is None else parse_uint64(value)
+
     status: Literal["ok"]
     order_id: PerpsOrderId | None = Field(default=None, validation_alias="oid", strict=True, ge=0)
     client_order_id: str | None = Field(
@@ -264,6 +285,11 @@ class PerpsCancelOrderSuccess(BaseModel):
 
 class PerpsCancelOrderRejection(BaseModel):
     """A rejected Perps order cancellation."""
+
+    @field_validator("order_id", mode="before")
+    @classmethod
+    def _id(cls, value: object) -> object:
+        return None if value is None else parse_uint64(value)
 
     status: Literal["err"]
     error: PerpsCancelOrderErrorCode | str

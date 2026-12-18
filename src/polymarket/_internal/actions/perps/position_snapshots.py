@@ -7,7 +7,6 @@ from datetime import UTC, datetime
 from polymarket._internal.actions.perps.builders import validate_address
 from polymarket.clients._transport import AsyncTransport
 from polymarket.errors import UserInputError
-from polymarket.models.perps.account import PerpsCredentialsInfo
 from polymarket.models.perps.position_snapshots import (
     PerpsPositionSnapshotFill,
     PerpsPositionSnapshots,
@@ -95,21 +94,4 @@ async def fetch_position_snapshots(
     )
     return PerpsPositionSnapshots.parse_response(
         await api.post_json("/v1/info/position-snapshots", json={"address": address, **selection})
-    )
-
-
-async def fetch_own_position_snapshots(
-    api: AsyncTransport,
-    *,
-    active_instrument_ids: Sequence[int] = (),
-    history_fills: Sequence[PerpsPositionSnapshotFill] = (),
-) -> PerpsPositionSnapshots:
-    selection = build_position_snapshot_selection(
-        active_instrument_ids=active_instrument_ids, history_fills=history_fills
-    )
-    owner = PerpsCredentialsInfo.parse_response(await api.get_json("/v1/account/credentials"))
-    return PerpsPositionSnapshots.parse_response(
-        await api.post_json(
-            "/v1/info/position-snapshots", json={"address": owner.address, **selection}
-        )
     )

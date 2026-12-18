@@ -9,6 +9,7 @@ from pydantic import Field, field_validator
 from polymarket.models.base import BaseModel
 from polymarket.models.perps._validators import (
     _require_epoch_ms,  # pyright: ignore[reportPrivateUsage]
+    parse_uint64,
 )
 from polymarket.models.perps.types import PerpsInstrumentId, PerpsOrderId
 from polymarket.models.types import OrderSide
@@ -20,13 +21,19 @@ class PerpsChaseAccepted(BaseModel):
     """Acceptance receipt; does not guarantee a resting child or a fill."""
 
     status: Literal["ok"]
-    chase_id: PerpsChaseId = Field(validation_alias="chid", gt=0, le=2**53 - 1, strict=True)
-    timestamp: datetime = Field(validation_alias="ts")
+
+    @field_validator("chase_id", "order_id", mode="before", check_fields=False)
+    @classmethod
+    def _exact_id(cls, value: object) -> object:
+        return None if value is None else parse_uint64(value)
+
+    chase_id: PerpsChaseId = Field(validation_alias="chid", gt=0, le=2**64 - 1, strict=True)
+    timestamp: datetime | None = Field(default=None, validation_alias="ts")
 
     @field_validator("timestamp", mode="before")
     @classmethod
     def _parse_timestamp(cls, value: object) -> object:
-        return value if isinstance(value, datetime) else _require_epoch_ms(value)
+        return value if value is None or isinstance(value, datetime) else _require_epoch_ms(value)
 
 
 class PerpsChase(BaseModel):
@@ -35,7 +42,12 @@ class PerpsChase(BaseModel):
     The reference price is zero until a child first rests or fills.
     """
 
-    chase_id: PerpsChaseId = Field(validation_alias="chid", gt=0, le=2**53 - 1, strict=True)
+    @field_validator("chase_id", "order_id", mode="before", check_fields=False)
+    @classmethod
+    def _exact_id(cls, value: object) -> object:
+        return None if value is None else parse_uint64(value)
+
+    chase_id: PerpsChaseId = Field(validation_alias="chid", gt=0, le=2**64 - 1, strict=True)
     instrument_id: PerpsInstrumentId = Field(
         validation_alias="iid", ge=0, le=2**32 - 1, strict=True
     )
@@ -55,7 +67,7 @@ class PerpsChase(BaseModel):
         default=None, validation_alias="coid", pattern=r"^[0-9a-f]{32}$"
     )
     order_id: PerpsOrderId | None = Field(
-        default=None, validation_alias="oid", gt=0, le=2**53 - 1, strict=True
+        default=None, validation_alias="oid", gt=0, le=2**64 - 1, strict=True
     )
 
     @field_validator("side", mode="before")
@@ -70,7 +82,7 @@ class PerpsChase(BaseModel):
     @field_validator("created_at", mode="before")
     @classmethod
     def _parse_timestamp(cls, value: object) -> object:
-        return value if isinstance(value, datetime) else _require_epoch_ms(value)
+        return value if value is None or isinstance(value, datetime) else _require_epoch_ms(value)
 
 
 __all__ = ["PerpsChase", "PerpsChaseAccepted", "PerpsChaseId"]
