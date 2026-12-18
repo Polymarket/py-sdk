@@ -461,6 +461,8 @@ def test_user_spec_normalizes_empty_markets_to_none() -> None:
 
 
 def test_subscribe_routes_perps_specs_to_perps_stream() -> None:
+    from test_perps_market_stream import ws_server
+
     from polymarket.models.perps.events import PerpsBboEvent
     from polymarket.streams import PerpsBboSpec
 
@@ -473,6 +475,9 @@ def test_subscribe_routes_perps_specs_to_perps_stream() -> None:
         await ws.send(
             json.dumps(
                 {
+                    "type": "bbo",
+                    "schema": 0,
+                    "wal_identity": "1",
                     "ch": "bbo::3",
                     "ts": 1751500000000,
                     "ets": 1751499999000,
@@ -497,7 +502,7 @@ def test_subscribe_routes_perps_specs_to_perps_stream() -> None:
 
     instrument_id = asyncio.run(run())
     assert instrument_id == 3
-    assert received[0] == {"id": 1, "req": "sub", "chs": ["bbo::3"]}
+    assert received[0] == {"request_id": 1, "op": "subscribe", "channel": "bbo", "market": 3}
 
 
 def test_perps_spec_validation_rejects_bad_inputs() -> None:

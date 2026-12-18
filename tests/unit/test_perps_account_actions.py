@@ -99,10 +99,12 @@ def test_list_funding_payments_parses_funding_record_ids() -> None:
                         "id": 3055723280187747,
                         "instrument_id": 7,
                         "size": "10",
-                        "funding_rate": "0.0001",
-                        "funding_asset": "USDC",
-                        "funding": "0.5",
-                        "timestamp": 1747660800000,
+                        "kind": "payment",
+                        "period_id": "18446744073709551614",
+                        "rate_nano": "100000",
+                        "asset": "USDC",
+                        "payment_atoms": "500000",
+                        "timestamp_ns": "1747660800000000000",
                     }
                 ],
                 "more": False,
@@ -115,6 +117,8 @@ def test_list_funding_payments_parses_funding_record_ids() -> None:
             page = await perps_account.list_funding_payments(transport).first_page()
             assert [item.id for item in page.items] == [3055723280187747]
             assert page.items[0].funding == Decimal("0.5")
+            assert page.items[0].period_rate == Decimal("0.0001")
+            assert page.items[0].period_id == 2**64 - 2
         finally:
             await transport.close()
 
@@ -162,11 +166,9 @@ def test_list_withdrawals_accepts_failed_filter_and_rejects_unknown() -> None:
                 .from_cursor(
                     _cursor(
                         {
-                            "kind": "perpsWithdrawals",
-                            "start_timestamp": 0,
-                            "end_timestamp": 1,
-                            "seen_keys": [],
-                            "withdrawal_status": "failed",
+                            "kind": "perpsV2:/v1/account/withdrawals:",
+                            "query": {"withdrawal_status": "failed"},
+                            "cursor": "server-token",
                         }
                     )
                 )
@@ -257,7 +259,12 @@ def test_list_fills_pages_with_native_cursor() -> None:
         requests.append(request)
         if "cursor" not in request.url.params:
             return httpx.Response(
-                200, json={"data": [_fill(3, 3000), _fill(2, 2000)], "more": True}
+                200,
+                json={
+                    "data": [_fill(3, 3000), _fill(2, 2000)],
+                    "more": True,
+                    "cursor": "server-token",
+                },
             )
         return httpx.Response(200, json={"data": [_fill(1, 1000)], "more": False})
 
@@ -272,7 +279,7 @@ def test_list_fills_pages_with_native_cursor() -> None:
 
         assert [fill.trade_id for fill in first.items] == [3, 2]
         assert first.has_more is True
-        assert first.next_cursor == "2"
+        assert first.next_cursor == "server-token"
         assert [fill.trade_id for fill in second.items] == [1]
         assert second.has_more is False
         assert dict(requests[0].url.params) == {
@@ -284,7 +291,7 @@ def test_list_fills_pages_with_native_cursor() -> None:
             "start_timestamp": "0",
             "end_timestamp": "3000",
             "instrument_id": "0",
-            "cursor": "2",
+            "cursor": "server-token",
         }
 
     asyncio.run(run())
@@ -317,7 +324,12 @@ def test_list_fills_pages_with_native_cursor_from_compact_fills() -> None:
         requests.append(request)
         if "cursor" not in request.url.params:
             return httpx.Response(
-                200, json={"data": [_compact_fill(3, 3000), _compact_fill(2, 2000)], "more": True}
+                200,
+                json={
+                    "data": [_compact_fill(3, 3000), _compact_fill(2, 2000)],
+                    "more": True,
+                    "cursor": "server-token",
+                },
             )
         return httpx.Response(200, json={"data": [_compact_fill(1, 1000)], "more": False})
 
@@ -332,10 +344,10 @@ def test_list_fills_pages_with_native_cursor_from_compact_fills() -> None:
 
         assert [fill.trade_id for fill in first.items] == [3, 2]
         assert first.has_more is True
-        assert first.next_cursor == "2"
+        assert first.next_cursor == "server-token"
         assert [fill.trade_id for fill in second.items] == [1]
         assert second.has_more is False
-        assert dict(requests[1].url.params) == {"cursor": "2"}
+        assert dict(requests[1].url.params) == {"cursor": "server-token"}
 
     asyncio.run(run())
 
@@ -347,7 +359,12 @@ def test_list_fills_iterates_ascending_pages_forwarding_sort_with_cursor() -> No
         requests.append(request)
         if "cursor" not in request.url.params:
             return httpx.Response(
-                200, json={"data": [_fill(1, 1000), _fill(2, 2000)], "more": True}
+                200,
+                json={
+                    "data": [_fill(1, 1000), _fill(2, 2000)],
+                    "more": True,
+                    "cursor": "server-token",
+                },
             )
         return httpx.Response(200, json={"data": [_fill(3, 3000)], "more": False})
 
@@ -363,7 +380,7 @@ def test_list_fills_iterates_ascending_pages_forwarding_sort_with_cursor() -> No
 
         assert trade_ids == [1, 2, 3]
         assert dict(requests[0].url.params) == {"sort": "asc"}
-        assert dict(requests[1].url.params) == {"sort": "asc", "cursor": "2"}
+        assert dict(requests[1].url.params) == {"sort": "asc", "cursor": "server-token"}
 
     asyncio.run(run())
 

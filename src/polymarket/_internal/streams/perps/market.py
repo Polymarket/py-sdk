@@ -170,6 +170,12 @@ class PerpsMarketStreamManager:
                 if self._commands.get(channel) != _Command(request_id, operation):
                     return
                 self._scales[scale.instrument_id] = scale
+        elif name in ("book", "trades", "candles") and not any(
+            active.split("::")[0] in ("book", "trades", "candles")
+            and active.split("::")[1] == market
+            for active in self._commands
+        ):
+            self._scales.pop(int(market), None)
         await self._connection.send(
             build_channel_frame(request_id=request_id, operation=operation, channel=channel)
         )
@@ -329,5 +335,5 @@ class PerpsMarketStreamManager:
                 return
             self._scheduler.reset()
             state = self._registry.server_state()
-            if state:
-                await self._send_subscribe(sorted(state))
+            for channel in sorted(state):
+                await self._resubscribe("subscribe", channel)

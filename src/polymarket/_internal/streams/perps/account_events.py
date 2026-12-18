@@ -55,7 +55,7 @@ def account_events(frame: dict[str, Any]) -> Iterator[PerpsSessionEvent]:
     if frame["type"] == "builder_fills":
         yield event("builder_fill", "builderFills", frame["fills"])
         return
-    changes: list[dict[str,Any]] = []
+    changes: list[dict[str, Any]] = []
     if frame.get("delivery") == "snapshot":
         changes.extend({"family": "order", "facts": r} for r in frame["orders"])
         changes.extend({"family": "balance", "facts": r} for r in frame["balances"])

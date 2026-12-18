@@ -6,13 +6,15 @@ import asyncio
 import json
 import re
 from collections.abc import Callable
-from typing import Any
+from typing import Any, Literal, cast
 
 from polymarket._internal.actions.perps.credentials import RetailCredential
+from polymarket._internal.actions.perps.paging import as_json_dict
 from polymarket._internal.actions.perps.signing import now_ms
 from polymarket._internal.streams.reconnect import ReconnectScheduler
 from polymarket._internal.ws.connection import AsyncWebSocketConnection
 from polymarket.errors import RequestRejectedError, TransportError, UnexpectedResponseError
+from polymarket.models.perps._validators import parse_uint64
 
 
 class _RetailSocket:
@@ -24,21 +26,28 @@ class _RetailSocket:
         self.socket = AsyncWebSocketConnection()
         self.scheduler = ReconnectScheduler()
         self.ready = False
+        self._receiving = False
         self.closed = False
-        self._reopening = False
         self._lock = asyncio.Lock()
         self._pending: set[asyncio.Future[Any]] = set()
 
     def future(self) -> asyncio.Future[Any]:
         pending = asyncio.get_running_loop().create_future()
         self._pending.add(pending)
-        pending.add_done_callback(self._pending.discard)
+
+        def completed(future: asyncio.Future[Any]) -> None:
+            self._pending.discard(future)
+            if not future.cancelled():
+                future.exception()
+
+        pending.add_done_callback(completed)
         return pending
 
     async def connect(self) -> None:
         async with self._lock:
             if self.closed:
                 raise TransportError("Perps connection closed")
+            self._receiving = True
             self.begin()
             try:
                 await self.socket.connect(
@@ -46,7 +55,7 @@ class _RetailSocket:
                     subprotocol=self.protocol,
                     on_message=self._receive,
                     on_error=lambda _: None,
-                    on_connection_lost=lambda *_: self.lost(
+                    on_connection_lost=lambda _code, _reason: self.lost(
                         TransportError("Perps socket disconnected")
                     ),
                 )
@@ -77,10 +86,12 @@ class _RetailSocket:
             raise TransportError("Perps socket is unavailable")
 
     def _receive(self, frame: object) -> None:
+        if not self._receiving:
+            return
         try:
             if not isinstance(frame, dict):
                 raise UnexpectedResponseError("Invalid Perps socket frame")
-            self.receive(frame)
+            self.receive(cast(dict[str, Any], frame))
         except (
             KeyError,
             TypeError,
@@ -91,6 +102,7 @@ class _RetailSocket:
             self.lost(exc)
 
     def lost(self, error: Exception) -> None:
+        self._receiving = False
         was_ready, self.ready = self.ready, False
         for future in self._pending:
             if not future.done():
@@ -101,7 +113,6 @@ class _RetailSocket:
             )
 
     async def _reconnect(self) -> None:
-        self._reopening = True
         await self.socket.close()
         try:
             await self.connect()
@@ -125,12 +136,15 @@ class RetailOrderEntry(_RetailSocket):
 
     async def authenticate(self) -> None:
         data = await self._post({"type": "auth"}, None)
-        rows = data if isinstance(data, list) else [data]
-        if not rows or any(row.get("status") != "ok" for row in rows):
+        rows = cast(list[object], data) if isinstance(data, list) else [data]
+        if not rows or any((as_json_dict(row) or {}).get("status") != "ok" for row in rows):
             raise UnexpectedResponseError("Invalid retail order authentication receipt")
 
     def receive(self, frame: dict[str, Any]) -> None:
-        receipt = self._receipts.get(frame.get("id"))
+        request_id = frame.get("id")
+        if type(request_id) is not int:
+            return
+        receipt = self._receipts.get(request_id)
         if receipt is not None and not receipt.done():
             receipt.set_result(frame["data"])
 
@@ -164,16 +178,17 @@ class RetailOrderEntry(_RetailSocket):
             self._receipts.pop(request_id, None)
             if not pending.done():
                 pending.cancel()
-        refusal = data[0] if isinstance(data, list) and len(data) == 1 else data
+        values = cast(list[Any], data) if isinstance(data, list) else [data]
+        refusal = as_json_dict(values[0]) if len(values) == 1 else None
         if (
-            isinstance(refusal, dict)
+            refusal is not None
             and refusal.get("status") == "err"
             and not any(k in refusal for k in ("oid", "coid", "instrument_id"))
         ):
             raise RequestRejectedError(
                 str(refusal.get("error", "Perps command rejected")), status=200
             )
-        return data
+        return cast(Any, data)
 
 
 class RetailAccountFeed(_RetailSocket):
@@ -186,7 +201,7 @@ class RetailAccountFeed(_RetailSocket):
         *,
         builder_fills: bool,
         publish: Callable[[dict[str, Any]], None],
-        resync: Callable[[], None],
+        resync: Callable[[Literal["sequence_gap", "reconnect"]], None],
     ) -> None:
         super().__init__(url, key)
         self._builder_fills = builder_fills
@@ -201,10 +216,17 @@ class RetailAccountFeed(_RetailSocket):
         self._image_seq = 0
         self._frontier = 0
 
+    def lost(self, error: Exception) -> None:
+        if self.ready and not self.closed:
+            self._resync("reconnect")
+        super().lost(error)
+
     def begin(self) -> None:
         self._generation = None
         self._wal = None
         self._image = None
+        self._frontier = 0
+        self._image_seq = 0
         self._include = []
         self._request += 1
         self._challenge = self.future()
@@ -252,10 +274,10 @@ class RetailAccountFeed(_RetailSocket):
                 raise UnexpectedResponseError("Unexpected account subscription acknowledgement")
             self._generation = frame["generation_id"]
             self._include = frame.get("include", [])
-            self._frontier = int(cut["seq"])
+            self._frontier = parse_uint64(cut["seq"])
             self._ack.set_result(None)
-            if self._reopening or frame["delivery"] in ("resync", "reconcile"):
-                self._resync()
+            if frame["delivery"] in ("resync", "reconcile"):
+                self._resync("sequence_gap")
         elif kind in ("order_lifecycle", "builder_fills", "notification"):
             if (
                 self._generation is None
@@ -263,6 +285,11 @@ class RetailAccountFeed(_RetailSocket):
                 or frame.get("subscription_id", self._subscription) != self._subscription
             ):
                 raise UnexpectedResponseError("Unexpected Perps account publication")
+            if (
+                kind in ("notification", "builder_fills")
+                and frame.get("subscription_id") != self._subscription
+            ):
+                raise UnexpectedResponseError("Invalid account publication subscription")
             if kind == "notification":
                 self._publish(frame)
                 return
@@ -275,14 +302,16 @@ class RetailAccountFeed(_RetailSocket):
             if cut and (cut["wal_identity"] != self._wal or cut["seq"] != frame["seq"]):
                 raise UnexpectedResponseError("Inconsistent account record cut")
             if kind == "builder_fills":
+                if cut is None:
+                    raise UnexpectedResponseError("Missing builder fill record cut")
                 if self._builder_fills and "builder_fills" in self._include:
                     self._publish(frame)
                 return
-            seq = int(frame["seq"])
+            seq = parse_uint64(frame["seq"])
             if frame.get("delivery") == "mark_delta":
                 if (
                     self._image is None
-                    or self._image_seq < int(frame["base_seq"])
+                    or self._image_seq < parse_uint64(frame["base_seq"])
                     or seq < self._frontier
                 ):
                     raise UnexpectedResponseError("Portfolio delta needs a new snapshot")
@@ -312,7 +341,7 @@ class RetailAccountFeed(_RetailSocket):
             self._publish(frame)
             self._frontier = max(seq, self._frontier)
         elif kind == "gap":
-            self._resync()
+            self._resync("sequence_gap")
             raise UnexpectedResponseError("Account feed requires a new snapshot")
         elif kind in ("error", "account_closed"):
             raise RequestRejectedError("Perps account feed refused the subscription", status=403)

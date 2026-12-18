@@ -1,10 +1,9 @@
 """TWAP command construction and public-input validation."""
 
 from decimal import Decimal
-from typing import Any, Literal
+from typing import Any
 
-from polymarket.errors import RequestRejectedError, UserInputError
-from polymarket.models.base import BaseModel
+from polymarket.errors import UserInputError
 from polymarket.models.perps.requests import (
     DecimalInput,
     to_decimal_string,
@@ -36,7 +35,7 @@ def _decimal(name: str, value: DecimalInput) -> str:
     return text
 
 
-def create_twap_op(
+def twap_arguments(
     *,
     instrument_id: int,
     side: OrderSide,
@@ -49,7 +48,7 @@ def create_twap_op(
     max_price: DecimalInput | None = None,
     reduce_only: bool = False,
     client_order_id: str | None = None,
-) -> tuple[list[Any], dict[str, Any]]:
+) -> dict[str, Any]:
     _integer("instrument_id", instrument_id, 0, 2**32 - 1)
     _integer("duration_ms", duration_ms, 300000, 86400000)
     _integer("slippage_bps", slippage_bps, 0, 10000)
@@ -89,35 +88,4 @@ def create_twap_op(
         ro=reduce_only,
         c=client_order_id,
     )
-    return ["createTwap", list(args.values())], {
-        "type": "createTwap",
-        "args": {key: value for key, value in args.items() if value is not None},
-    }
-
-
-def control_twap_op(
-    twap_id: int, action: Literal["pause", "resume"]
-) -> tuple[list[Any], dict[str, Any]]:
-    _integer("twap_id", twap_id, 1, 2**53 - 1)
-    return ["controlTwap", [twap_id, action]], {
-        "type": "controlTwap",
-        "args": {"twid": twap_id, "act": action},
-    }
-
-
-def cancel_twap_op(twap_id: int) -> tuple[list[Any], dict[str, Any]]:
-    _integer("twap_id", twap_id, 1, 2**53 - 1)
-    return ["cancelTwap", [twap_id]], {"type": "cancelTwap", "args": {"twid": twap_id}}
-
-
-class _TwapCommandResponse(BaseModel):
-    status: Literal["ok", "err"]
-    error: str | None = None
-
-
-def check_twap_response(response: object) -> None:
-    acknowledgement = _TwapCommandResponse.parse_response(response)
-    if acknowledgement.status == "err":
-        raise RequestRejectedError(
-            acknowledgement.error or "Perps TWAP command was rejected", status=200
-        )
+    return {key: value for key, value in args.items() if value is not None}

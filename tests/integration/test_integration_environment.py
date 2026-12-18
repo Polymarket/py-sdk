@@ -44,7 +44,8 @@ def test_load_integration_environment_accepts_typescript_fork_shape() -> None:
                 },
                 "perps": {
                     "rest": "https://perps.stage.example",
-                    "accountWs": "wss://perps.stage.example", "orderWs": "wss://orders.example",
+                    "accountWs": "wss://perps.stage.example",
+                    "orderWs": "wss://orders.example",
                 },
                 "rtds": {"ws": "wss://rtds.stage.example"},
                 "sports": {"ws": "wss://sports.stage.example"},

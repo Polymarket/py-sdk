@@ -7,22 +7,18 @@ import asyncio
 import json
 from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import asynccontextmanager
-from datetime import UTC, datetime
 from typing import Any, cast
 
 from eth_account import Account
 from eth_account.signers.local import LocalAccount
 from websockets.asyncio.server import ServerConnection, serve
 
-from polymarket._internal.perps_session import PerpsSession
 from polymarket._internal.rfq import RfqQuoterSession
 from polymarket._internal.streams.clob.market import ClobMarketStreamManager
 from polymarket._internal.streams.clob.user import ClobUserStreamManager
-from polymarket._internal.streams.perps.market import PerpsMarketStreamManager
 from polymarket._internal.streams.sports.manager import SportsStreamManager
 from polymarket.errors import TransportError
 from polymarket.models import ApiKeyCreds
-from polymarket.models.perps.credentials import PerpsCredentials
 from polymarket.rfq import RfqExecutionStatus, RfqExecutionUpdateEvent
 from polymarket.streams import PerpsBookSpec
 from polymarket.types import EvmAddress
@@ -156,91 +152,28 @@ def test_sports_drops_invalid_frame_and_keeps_socket_open() -> None:
     assert event.type == "sport_result"
 
 
-def test_perps_market_drops_invalid_frames_and_ignores_request_responses() -> None:
-    invalid: dict[str, Any] = {"ch": "future_channel::1", "ts": 1751500000000, "sq": 1, "data": {}}
+def test_perps_market_drops_malformed_image_and_keeps_handle_open() -> None:
+    from test_perps_market_stream import _book_frame, manager_for, ws_server
 
     async def handler(ws: ServerConnection) -> None:
-        message = json.loads(await ws.recv())
-        # Acknowledge the subscribe request: responses echoing the request id
-        # are expected control frames and must not emit events.
-        await ws.send(json.dumps({"id": message["id"], "data": {"status": "ok"}}))
-        await ws.send(json.dumps(invalid))
+        command = json.loads(await ws.recv())
         await ws.send(
-            json.dumps(
-                {
-                    "ch": "book::1",
-                    "ts": 1751500000000,
-                    "ets": 1751499999000,
-                    "sq": 2,
-                    "data": {"b": [["0.5", "10"]], "a": [["0.6", "4"]]},
-                }
-            )
+            json.dumps({"schema": 0, "type": "selector", "request_id": command["request_id"]})
         )
-        async for _ in ws:
-            pass
+        await ws.send(json.dumps({**_book_frame(1), "depth": 999}))
+        await ws.send(json.dumps(_book_frame(1)))
+        await ws.wait_closed()
 
-    async def run() -> Any:
-        async with ws_server(handler) as url:
-            mgr = PerpsMarketStreamManager(url=url)
-            try:
-                handle = await mgr.subscribe(PerpsBookSpec(instrument_id=1))
-                event = await _next_event(handle)
-                await handle.close()
-                return event
-            finally:
-                await mgr.close()
+    async def run() -> None:
+        async with (
+            ws_server(handler) as url,
+            manager_for(url) as manager,
+            await manager.subscribe(PerpsBookSpec(instrument_id=1)) as handle,
+        ):
+            assert (await asyncio.wait_for(anext(handle), 2)).type == "book"
+            assert manager.dropped_events == 1
 
-    event = asyncio.run(run())
-    assert event.type == "book"
-
-
-def test_perps_session_drops_invalid_frame_and_keeps_session_open() -> None:
-    invalid: dict[str, Any] = {"ch": "future_channel", "ts": 1751500000000, "sq": 1, "data": {}}
-    balance = {
-        "ch": "balances",
-        "ts": 1751500000000,
-        "ets": 1751499999000,
-        "sq": 1,
-        "data": {"asset": "USDC", "balance": "1", "value": "1"},
-    }
-
-    async def handler(ws: ServerConnection) -> None:
-        handshakes = 0
-        async for raw in ws:
-            message = json.loads(raw)
-            if message.get("id") == 0:
-                continue
-            await ws.send(json.dumps({"id": message["id"], "data": {"status": "ok"}}))
-            handshakes += 1
-            if handshakes == 2:
-                await ws.send(json.dumps(invalid))
-                await ws.send(json.dumps(balance))
-
-    async def run() -> Any:
-        async with ws_server(handler) as url:
-            session = PerpsSession(
-                chain_id=137,
-                credentials=PerpsCredentials(
-                    proxy="0x14791697260E4c9A71f18484C9f997B308e59325",
-                    private_key=(
-                        "0x0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
-                    ),
-                    secret="session-secret",
-                    expires_at=datetime(2030, 1, 1, tzinfo=UTC),
-                ),
-                rest_url="http://127.0.0.1:9",  # unused by this test
-                ws_url=url,
-            )
-            try:
-                await session.open()
-                # The balance event arriving after the invalid frame proves
-                # the session survived and the invalid frame was dropped.
-                return await asyncio.wait_for(session.__anext__(), timeout=2.0)
-            finally:
-                await session.close()
-
-    event = asyncio.run(asyncio.wait_for(run(), timeout=10.0))
-    assert event.type == "balance"
+    asyncio.run(run())
 
 
 def _quoter_session() -> RfqQuoterSession:

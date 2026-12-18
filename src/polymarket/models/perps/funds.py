@@ -2,7 +2,7 @@
 
 from datetime import datetime
 from decimal import Decimal
-from typing import Any
+from typing import Any, cast
 
 from pydantic import Field, field_validator, model_validator
 
@@ -40,8 +40,11 @@ class PerpsInternalTransfer(BaseModel):
 
     @model_validator(mode="before")
     @classmethod
-    def _from_activity(cls, raw: Any) -> Any:
-        if not isinstance(raw, dict) or "kind" not in raw:
+    def _from_activity(cls, data: object) -> object:
+        if not isinstance(data, dict):
+            return data
+        raw = cast(dict[str, Any], data)
+        if "kind" not in raw:
             return raw
         if raw["kind"] != "transfers" or raw["direction"] not in ("incoming", "outgoing"):
             raise ValueError("expected an internal transfer")

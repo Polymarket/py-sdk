@@ -1,6 +1,6 @@
 """Perps command signing.
 
-Trading commands and owner operations are signed as EIP-712 ``Op`` payloads
+Legacy owner operations are signed as EIP-712 ``Op`` payloads
 whose ``data`` field commits to the msgpack encoding of the positional
 command tuple.
 """
@@ -11,7 +11,6 @@ from collections.abc import Mapping, Sequence
 from typing import Any, TypeAlias, cast
 
 import msgpack  # pyright: ignore[reportMissingTypeStubs]
-from eth_account import Account
 from eth_account.signers.local import LocalAccount
 from eth_utils.crypto import keccak
 
@@ -77,40 +76,6 @@ def sign_perps_op(
     except Exception as error:
         raise SigningError(f"Could not sign the Perps command: {error}") from error
     return _to_hex_signature(bytes(signed.signature))
-
-
-def sign_perps_op_with_key(
-    private_key: str,
-    *,
-    chain_id: int,
-    op: PerpsSignableValue,
-    salt: int,
-    timestamp_ms: int,
-) -> HexString:
-    try:
-        signer = Account.from_key(private_key)
-    except (ValueError, TypeError) as error:
-        raise SigningError(f"Invalid Perps session private key: {error}") from error
-    return sign_perps_op(signer, chain_id=chain_id, op=op, salt=salt, timestamp_ms=timestamp_ms)
-
-
-def build_perps_create_proxy_typed_data(
-    *, chain_id: int, proxy: str, expires_at_ms: int, salt: int, timestamp_ms: int
-) -> dict[str, Any]:
-    return {
-        "types": {
-            "EIP712Domain": _EIP712_DOMAIN_FIELDS,
-            "CreateProxy": [
-                {"name": "addr", "type": "address"},
-                {"name": "exp", "type": "uint64"},
-                {"name": "salt", "type": "uint64"},
-                {"name": "ts", "type": "uint64"},
-            ],
-        },
-        "primaryType": "CreateProxy",
-        "domain": {"name": "Polymarket", "version": "1", "chainId": chain_id},
-        "message": {"addr": proxy, "exp": expires_at_ms, "salt": salt, "ts": timestamp_ms},
-    }
 
 
 def build_perps_withdraw_typed_data(
@@ -182,7 +147,6 @@ def _to_hex_signature(signature: bytes) -> HexString:
 __all__ = [
     "PerpsSignableValue",
     "PerpsSignedOp",
-    "build_perps_create_proxy_typed_data",
     "build_perps_op_typed_data",
     "build_perps_withdraw_typed_data",
     "compact_signable_value",
@@ -191,5 +155,4 @@ __all__ = [
     "random_perps_salt",
     "sign_owner_typed_data",
     "sign_perps_op",
-    "sign_perps_op_with_key",
 ]

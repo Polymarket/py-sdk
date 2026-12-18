@@ -1,11 +1,9 @@
-from typing import Any
-
 """Perps account models."""
 
 from collections.abc import Sequence
 from datetime import datetime
 from decimal import Decimal
-from typing import Literal, cast
+from typing import Any, Literal, cast
 
 from pydantic import AliasChoices, Field, field_validator, model_validator
 
@@ -21,9 +19,6 @@ from polymarket.models.perps.types import (
     PerpsFundingPaymentId,
     PerpsInstrumentId,
 )
-
-# Proxy key expiries above this magnitude are nanoseconds; convert to ms.
-
 
 
 class PerpsBalance(BaseModel):
@@ -214,8 +209,11 @@ class PerpsFundingPeriodPayment(BaseModel):
 
     @model_validator(mode="before")
     @classmethod
-    def _from_payment(cls, raw: Any) -> Any:
-        if not isinstance(raw, dict) or "kind" not in raw:
+    def _from_payment(cls, data: object) -> object:
+        if not isinstance(data, dict):
+            return data
+        raw = cast(dict[str, Any], data)
+        if "kind" not in raw:
             return raw
         if raw["kind"] != "payment":
             raise ValueError("expected a funding payment")
@@ -246,7 +244,10 @@ class PerpsEquityPoint(BaseModel):
     @model_validator(mode="before")
     @classmethod
     def _from_tuple(cls, data: object) -> object:
-        if isinstance(data, dict) and "timestamp_ns" in data:
+        if isinstance(data, dict):
+            data = cast(dict[str, Any], data)
+            if "timestamp_ns" not in data:
+                return data
             return {
                 "timestamp": parse_uint64(data["timestamp_ns"]) // 1000000,
                 "equity": data["equity"],
@@ -278,7 +279,10 @@ class PerpsPnlPoint(BaseModel):
     @model_validator(mode="before")
     @classmethod
     def _from_tuple(cls, data: object) -> object:
-        if isinstance(data, dict) and "timestamp_ns" in data:
+        if isinstance(data, dict):
+            data = cast(dict[str, Any], data)
+            if "timestamp_ns" not in data:
+                return data
             return {"timestamp": parse_uint64(data["timestamp_ns"]) // 1000000, "pnl": data["net"]}
         if not isinstance(data, (list, tuple)):
             return data

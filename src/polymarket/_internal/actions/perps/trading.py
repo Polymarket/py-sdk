@@ -27,7 +27,6 @@ from polymarket.models.perps.requests import (
     PerpsPositionTpSlTrigger,
     PerpsPositionTrailingStop,
     PerpsTpSlTrigger,
-    PerpsTrailingStop,
     to_decimal_string,
     to_position_tp_sl_quantity,
     validate_client_order_id,
@@ -233,9 +232,9 @@ async def _place_orders_and_wait_for_update(
             events.put_nowait(event)
         return False
 
-    waiter = session._create_event_waiter(observe)
+    waiter = session._create_event_waiter(observe)  # pyright: ignore[reportPrivateUsage]
     try:
-        receipts = await session._send_create_orders(rows, group=group, expires_at=expires_at)
+        receipts = await session._send_create_orders(rows, group=group, expires_at=expires_at)  # pyright: ignore[reportPrivateUsage]
         placed = [_expect_ok_ack(ack) for ack in receipts]
         if len(placed) != len(rows):
             raise UnexpectedResponseError("Incomplete Perps order receipt")
@@ -262,7 +261,7 @@ async def _place_orders_and_wait_for_update(
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
     finally:
-        session._remove_event_waiter(waiter)
+        session._remove_event_waiter(waiter)  # pyright: ignore[reportPrivateUsage]
 
 
 async def _position_exit_buy(session: PerpsSession, instrument_id: int) -> bool:
@@ -311,17 +310,14 @@ def to_raw_tp_sl_order(
     instrument_id: int,
     kind: PerpsTpSlKind,
     quantity: str,
-    trigger: PerpsTpSlTrigger
-    | PerpsPositionTpSlTrigger
-    | PerpsTrailingStop
-    | PerpsPositionTrailingStop,
+    trigger: PerpsTpSlTrigger | PerpsPositionTpSlTrigger | PerpsPositionTrailingStop,
     builder_attribution: PerpsBuilderAttribution | None = None,
 ) -> RawPerpsOrder:
-    trailing = isinstance(trigger, (PerpsTrailingStop, PerpsPositionTrailingStop))
+    trailing = isinstance(trigger, PerpsPositionTrailingStop)
     if trailing and kind != "sl":
         raise UserInputError("Trailing stops are only supported for stop_loss")
     limit_price = getattr(trigger, "limit_price", None)
-    if isinstance(trigger, (PerpsTrailingStop, PerpsPositionTrailingStop)):
+    if isinstance(trigger, PerpsPositionTrailingStop):
         trigger_row: list[Any] = [
             True,
             None,

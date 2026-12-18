@@ -5,12 +5,13 @@ from datetime import UTC, datetime
 from pydantic import ConfigDict, Field, field_serializer, field_validator
 
 from polymarket.models.base import BaseModel
+from polymarket.models.perps._validators import parse_uint64
 
 
 class PerpsCredentials(BaseModel):
     """Delegation for a retail trading session. Store the JSON dump privately."""
 
-    model_config = ConfigDict(hide_input_in_errors=True, revalidate_instances='always')
+    model_config = ConfigDict(hide_input_in_errors=True, revalidate_instances="always")
 
     account_id: int = Field(strict=True, gt=0, lt=2**32)
     private_key: str = Field(pattern=r"^0x[0-9a-fA-F]{64}$", repr=False)
@@ -22,10 +23,7 @@ class PerpsCredentials(BaseModel):
     @field_validator("nonce", mode="before")
     @classmethod
     def _parse_nonce(cls, value: object) -> object:
-        if isinstance(value, str) and value.isascii() and value.isdecimal() and len(value) <= 20:
-            if value == "0" or not value.startswith("0"):
-                return int(value)
-        return value
+        return parse_uint64(value)
 
     @field_serializer("nonce", when_used="json")
     def _dump_nonce(self, value: int) -> str:

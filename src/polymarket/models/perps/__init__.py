@@ -52,9 +52,6 @@ from polymarket.models.perps.events import (
     PerpsTpSlUpdate,
     PerpsTradeEvent,
     PerpsWithdrawalEvent,
-    parse_perps_market_event,
-    parse_perps_market_events,
-    parse_perps_session_event,
 )
 from polymarket.models.perps.funds import (
     PerpsDeposit,
@@ -83,6 +80,7 @@ from polymarket.models.perps.market import (
     PerpsInstrumentSettlement,
     PerpsRiskTier,
     PerpsStatistic,
+    PerpsStreamCandle,
     PerpsTicker,
     PerpsTickerUpdate,
     PerpsTrade,
@@ -136,7 +134,6 @@ from polymarket.models.perps.requests import (
     PerpsPositionTpSlTrigger,
     PerpsPositionTrailingStop,
     PerpsTpSlTrigger,
-    PerpsTrailingStop,
 )
 from polymarket.models.perps.twaps import PerpsTwap, PerpsTwapAccepted, PerpsTwapId, PerpsTwapStatus
 from polymarket.models.perps.types import (
@@ -228,6 +225,7 @@ __all__ = [
     "PerpsCancelRetryOptions",
     "PerpsCandle",
     "PerpsCandleBatch",
+    "PerpsStreamCandle",
     "PerpsCandleEvent",
     "PerpsClientOrderId",
     "PerpsCredentials",
@@ -294,7 +292,6 @@ __all__ = [
     "PerpsPositionLiquidatedNotification",
     "PerpsPositionTpSlTrigger",
     "PerpsPositionTrailingStop",
-    "PerpsTrailingStop",
     "PerpsPostOrderAck",
     "PerpsResyncEvent",
     "PerpsRiskTier",
@@ -324,7 +321,4 @@ __all__ = [
     "PerpsWithdrawalId",
     "PerpsWithdrawalStatus",
     "PerpsWithdrawalUpdate",
-    "parse_perps_market_event",
-    "parse_perps_market_events",
-    "parse_perps_session_event",
 ]

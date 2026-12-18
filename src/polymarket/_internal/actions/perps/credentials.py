@@ -8,7 +8,7 @@ import secrets
 import struct
 from collections.abc import Mapping
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import Any, cast
 
 import httpx
 from blake3 import blake3
@@ -16,10 +16,11 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from eth_account import Account
 from eth_account.messages import encode_typed_data
 from eth_account.signers.local import LocalAccount
-from eth_utils.crypto import keccak
 from eth_keys.exceptions import BadSignature
+from eth_utils.crypto import keccak
 from pydantic import ValidationError
 
+from polymarket._internal.actions.perps.paging import as_json_dict
 from polymarket._internal.actions.perps.signing import now_ms, sign_owner_typed_data
 from polymarket.clients._transport import AsyncTransport
 from polymarket.errors import UnexpectedResponseError, UserInputError
@@ -37,9 +38,9 @@ _DELEGATION_FIELDS = [
 
 
 async def signing_domain(api: AsyncTransport) -> dict[str, Any]:
-    domain = await api.get_json("/v1/info/auth")
+    domain = as_json_dict(await api.get_json("/v1/info/auth"))
     if not (
-        isinstance(domain, dict)
+        domain is not None
         and domain.get("name") == "Polymarket Matchbox"
         and domain.get("version") == "1"
         and isinstance(domain.get("chainId"), str)
@@ -179,16 +180,18 @@ async def open_credential(
         isinstance(saved, Mapping)
         and ("wallet_signature" in saved or ("account_id" in saved and "private_key" in saved))
     ):
-        return RetailCredential(saved, domain, signer.address)
+        return RetailCredential(cast(object, saved), domain, signer.address)
     ttl = DEFAULT_CREDENTIAL_TTL if expires_in is None else expires_in
     if ttl < timedelta(milliseconds=1):
         raise UserInputError("expires_in must be at least one millisecond")
     resolution = sign_owner_typed_data(
         signer, _typed(domain, "MatchboxAccountResolution", [], {}), what="Perps account resolution"
     )
-    row = await api.get_json("/v1/accounts/resolve", params={"wallet_signature": resolution})
+    row = as_json_dict(
+        await api.get_json("/v1/accounts/resolve", params={"wallet_signature": resolution})
+    )
     if (
-        not isinstance(row, dict)
+        row is None
         or not isinstance(row.get("address"), str)
         or (
             row["address"].lower().removeprefix("0x") != signer.address.lower().removeprefix("0x")
@@ -220,6 +223,6 @@ async def revoke_credentials(api: AsyncTransport, *, owner: str, credentials: ob
     path = "/v1/account/credentials/delete"
     body = {"digest": credential.digest.hex()}
     proof = credential.write_proof("POST", path, json.dumps(body, separators=(",", ":")).encode())
-    reply = await api.post_json(path, json=body, headers={"Authorization": proof})
-    if not isinstance(reply, dict) or reply.get("ok") is not True:
+    reply = as_json_dict(await api.post_json(path, json=body, headers={"Authorization": proof}))
+    if reply is None or reply.get("ok") is not True:
         raise UnexpectedResponseError("Perps credential revocation was not confirmed")

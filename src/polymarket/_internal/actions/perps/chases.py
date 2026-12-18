@@ -1,19 +1,15 @@
 """Chase command construction and public-input validation."""
 
-from datetime import datetime
 from decimal import Decimal
-from typing import Any, Literal
+from typing import Any
 
-from polymarket.errors import RequestRejectedError, UserInputError
-from polymarket.models.base import BaseModel
+from polymarket.errors import UserInputError
 from polymarket.models.perps.requests import (
     DecimalInput,
     to_decimal_string,
     validate_client_order_id,
 )
 from polymarket.models.types import OrderSide
-
-from .paging import to_epoch_ms
 
 
 def _integer(name: str, value: int, minimum: int, maximum: int) -> int:
@@ -39,7 +35,7 @@ def _decimal(name: str, value: DecimalInput) -> str:
     return text
 
 
-def build_create_chase_op(
+def chase_arguments(
     *,
     instrument_id: int,
     side: OrderSide,
@@ -50,7 +46,7 @@ def build_create_chase_op(
     post_only: bool = True,
     reduce_only: bool = False,
     client_order_id: str | None = None,
-) -> tuple[list[Any], dict[str, Any]]:
+) -> dict[str, Any]:
     _integer("instrument_id", instrument_id, 0, 2**32 - 1)
     if side not in ("BUY", "SELL"):
         raise UserInputError("side must be BUY or SELL")
@@ -78,31 +74,4 @@ def build_create_chase_op(
         ro=reduce_only,
         c=client_order_id,
     )
-    return ["createChase", list(args.values())], {
-        "type": "createChase",
-        "args": {key: value for key, value in args.items() if value is not None},
-    }
-
-
-def build_cancel_chase_op(chase_id: int) -> tuple[list[Any], dict[str, Any]]:
-    _integer("chase_id", chase_id, 1, 2**53 - 1)
-    return ["cancelChase", [chase_id]], {"type": "cancelChase", "args": {"chid": chase_id}}
-
-
-def validate_chase_deadline(expires_at: datetime | int | None) -> None:
-    deadline = to_epoch_ms("expires_at", expires_at)
-    if deadline is not None:
-        _integer("expires_at", deadline, 1, 2**53 - 1)
-
-
-class _ChaseCommandResponse(BaseModel):
-    status: Literal["ok", "err"]
-    error: str | None = None
-
-
-def check_chase_response(response: object) -> None:
-    acknowledgement = _ChaseCommandResponse.parse_response(response)
-    if acknowledgement.status == "err":
-        raise RequestRejectedError(
-            acknowledgement.error or "Perps chase command was rejected", status=200
-        )
+    return {key: value for key, value in args.items() if value is not None}

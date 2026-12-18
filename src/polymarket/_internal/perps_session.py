@@ -158,7 +158,8 @@ class PerpsSession:
 
     An authenticated Perps account session.
 
-    The session combines a retail order socket, a private account socket, and signed HTTP reads. Iterate over the session to receive
+    The session combines a retail order socket, a private account socket, and signed HTTP reads.
+    Iterate over the session to receive
     :class:`~polymarket.models.perps.PerpsSessionEvent` updates.
     With ``include_builder_fills``, the same iterator includes receipts earned
     by the authenticated account. There is no initial receipt snapshot; after
@@ -206,7 +207,7 @@ class PerpsSession:
             credential,
             builder_fills=include_builder_fills,
             publish=self._on_publication,
-            resync=lambda: self._emit_event(PerpsResyncEvent(reason="sequence_gap")),
+            resync=lambda reason: self._emit_event(PerpsResyncEvent(reason=reason)),
         )
         self._queue: asyncio.Queue[PerpsSessionEvent | _EndSentinel] = asyncio.Queue(
             maxsize=_QUEUE_SIZE
@@ -387,10 +388,12 @@ class PerpsSession:
         ]
         try:
             await asyncio.gather(*tasks)
-        finally:
+        except BaseException:
             for task in tasks:
                 task.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
+            await self.close()
+            raise
         return self
 
     async def close(self) -> None:
@@ -410,6 +413,10 @@ class PerpsSession:
         return self
 
     async def __anext__(self) -> PerpsSessionEvent:
+        if self._ended and self._queue.empty():
+            if self._end_error is not None:
+                raise self._end_error
+            raise StopAsyncIteration
         item = await self._queue.get()
         if isinstance(item, _EndSentinel):
             if self._end_error is not None:
@@ -660,7 +667,7 @@ class PerpsSession:
     ) -> tuple[PerpsCancelOrderResult, ...]:
         """Cancel a batch across instruments using one selector kind, preserving result order."""
         if not orders or not all(
-            isinstance(target, (PerpsOrderTarget, PerpsClientOrderTarget))
+            type(target) in (PerpsOrderTarget, PerpsClientOrderTarget)
             and type(target) is type(orders[0])
             for target in orders
         ):
@@ -833,7 +840,7 @@ class PerpsSession:
         chases and order history before creating again. No automatic retry occurs.
         expires_at is a command deadline, not the chase lifetime.
         """
-        _, body = _chases.build_create_chase_op(
+        args = _chases.chase_arguments(
             instrument_id=instrument_id,
             side=side,
             quantity=quantity,
@@ -844,7 +851,6 @@ class PerpsSession:
             reduce_only=reduce_only,
             client_order_id=client_order_id,
         )
-        args = body["args"]
         args["coid"] = args.pop("c", None) or secrets.token_hex(16)
         result = retail.receipt(
             await self._api.post_json(
@@ -908,7 +914,7 @@ class PerpsSession:
         with ``fetch_twaps`` before another create. No automatic retry occurs.
         ``expires_at`` is a command deadline, not the run's end time.
         """
-        _, body = _twaps.create_twap_op(
+        args = _twaps.twap_arguments(
             instrument_id=instrument_id,
             side=side,
             quantity=quantity,
@@ -922,7 +928,6 @@ class PerpsSession:
             client_order_id=client_order_id,
         )
         m = await retail.instrument(self._api, instrument_id)
-        args = body["args"]
         data = {
             "market_id": instrument_id,
             "client_order_id": client_order_id or secrets.token_hex(16),
@@ -1192,13 +1197,14 @@ class PerpsSession:
         hash: str | None = None,
         start: datetime | int | None = None,
         end: datetime | int | None = None,
+        cursor: str | None = None,
     ) -> AsyncPaginator[PerpsDeposit]:
         """List Perps deposits for the session account.
 
-        Defaults to the past 90 days when ``start`` is omitted.
+        Resume with the cursor returned by the previous page.
         """
         return _account.list_deposits(
-            self._api, deposit_status=deposit_status, hash=hash, start=start, end=end
+            self._api, deposit_status=deposit_status, hash=hash, start=start, end=end, cursor=cursor
         )
 
     def list_withdrawals(
@@ -1208,10 +1214,11 @@ class PerpsSession:
         hash: str | None = None,
         start: datetime | int | None = None,
         end: datetime | int | None = None,
+        cursor: str | None = None,
     ) -> AsyncPaginator[PerpsWithdrawal]:
         """List Perps withdrawals for the session account.
 
-        Defaults to the past 90 days when ``start`` is omitted.
+        Resume with the cursor returned by the previous page.
         """
         return _account.list_withdrawals(
             self._api,
@@ -1313,14 +1320,18 @@ class PerpsSession:
         def parse(data: object) -> list[PerpsPostOrderAck]:
             acks = _parse_post_order_acks(data)
             if group == "order" and len(acks) == 1 and acks[0].status == "ok":
-                leg_ids = data[0].get("leg_ids") if isinstance(data, list) else None
-                if not isinstance(leg_ids, list) or len(leg_ids) != len(rows) - 1:
+                parent = cast("list[dict[str, Any]]", data)[0]
+                leg_ids: object = parent.get("leg_ids")
+                if (
+                    not isinstance(leg_ids, list)
+                    or len(cast("list[object]", leg_ids)) != len(rows) - 1
+                ):
                     raise UnexpectedResponseError("Incomplete attached Perps protection receipt")
                 return [
                     *acks,
                     *(
                         PerpsPostOrderAck.parse_response({"status": "ok", "oid": oid})
-                        for oid in leg_ids
+                        for oid in cast("list[object]", leg_ids)
                     ),
                 ]
             return acks
@@ -1344,7 +1355,12 @@ class PerpsSession:
         expires_at: datetime | int | None = None,
     ) -> Any:
         raw = await self._entry.post(to_command_body_op(op), to_epoch_ms("expires_at", expires_at))
-        return parse(raw)
+        try:
+            return parse(raw)
+        except (ValueError, KeyError, TypeError) as error:
+            raise UnexpectedResponseError(
+                "Perps command returned an unexpected response"
+            ) from error
 
     def _create_event_waiter(self, predicate: Callable[[PerpsSessionEvent], bool]) -> _EventWaiter:
         future: asyncio.Future[PerpsSessionEvent] = asyncio.get_running_loop().create_future()

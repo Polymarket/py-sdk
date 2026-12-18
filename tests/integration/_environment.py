@@ -187,10 +187,14 @@ def load_integration_environment(raw_config: str | None) -> Environment:
 
     perps = _optional_object(fork, "perps")
     if perps is not None:
-        _reject_unknown_keys(perps, allowed={"rest", "accountWs", "orderWs", "headers"}, path="perps")
+        _reject_unknown_keys(
+            perps, allowed={"rest", "accountWs", "orderWs", "headers"}, path="perps"
+        )
         _require_empty_headers(perps, path="perps")
         _copy_string(perps, "rest", config_updates, "perps_url", path="perps.rest")
-        _copy_string(perps, "accountWs", config_updates, "perps_account_ws_url", path="perps.accountWs")
+        _copy_string(
+            perps, "accountWs", config_updates, "perps_account_ws_url", path="perps.accountWs"
+        )
         _copy_string(perps, "orderWs", config_updates, "perps_order_ws_url", path="perps.orderWs")
 
     sports = _optional_object(fork, "sports")

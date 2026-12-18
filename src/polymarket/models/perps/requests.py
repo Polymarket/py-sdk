@@ -281,19 +281,6 @@ class PerpsPositionTpSlTrigger:
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class PerpsTrailingStop:
-    """A market stop loss that follows favorable marks after activation."""
-
-    trailing_bps: int
-    """Pullback in basis points, an integer from 10 through 2000."""
-    activation_price: DecimalInput | None = None
-    """Positive activation mark. Omit to start trailing when the leg arms."""
-
-    def __post_init__(self) -> None:
-        validate_trailing_stop(self.trailing_bps, self.activation_price)
-
-
-@dataclass(frozen=True, slots=True, kw_only=True)
 class PerpsPositionTrailingStop:
     """A trailing market stop loss protecting an open position."""
 
@@ -395,7 +382,6 @@ __all__ = [
     "PerpsOrderRequest",
     "PerpsPositionTpSlTrigger",
     "PerpsPositionTrailingStop",
-    "PerpsTrailingStop",
     "PerpsTpSlTrigger",
     "to_decimal_string",
     "validate_client_order_id",

@@ -107,7 +107,7 @@ def parse_market_frame(raw: object, scales: dict[int, InstrumentScale]) -> Perps
         frame = book
     elif kind == "trades":
         trades = _Trades.model_validate(row)
-        fills: list[dict[str,Any]] = []
+        fills: list[dict[str, Any]] = []
         for _, buy, ns, _, _, legs in trades.trades:
             for trade_id, lots, value in legs:
                 if not lots or value % lots:

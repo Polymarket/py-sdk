@@ -514,6 +514,7 @@ __all__ = [
     "PerpsBookUpdate",
     "PerpsCandle",
     "PerpsCandleBatch",
+    "PerpsStreamCandle",
     "PerpsFeeOverride",
     "PerpsFeeOverrideTier",
     "PerpsFeeScheduleEntry",

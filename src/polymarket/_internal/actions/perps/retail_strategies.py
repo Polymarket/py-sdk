@@ -5,7 +5,7 @@ from datetime import datetime
 from decimal import Decimal
 from typing import Any, Literal
 
-from polymarket._internal.actions.perps.paging import to_epoch_ms
+from polymarket._internal.actions.perps.paging import as_json_dict, to_epoch_ms
 from polymarket._internal.actions.perps.public import fetch_instruments
 from polymarket.clients._transport import AsyncTransport
 from polymarket.errors import RequestRejectedError, UnexpectedResponseError, UserInputError
@@ -14,6 +14,7 @@ from polymarket.models.perps.market import PerpsInstrument
 from polymarket.models.perps.requests import PerpsPositionTpSlTrigger, PerpsPositionTrailingStop
 from polymarket.models.perps.results import PerpsPlacedTpSlOrder, PerpsPlacedTpSlOrders
 from polymarket.models.perps.twaps import PerpsTwap
+from polymarket.models.perps.types import PerpsOrderId
 
 
 def deadline(expires_at: datetime | int | None) -> dict[str, str]:
@@ -21,10 +22,14 @@ def deadline(expires_at: datetime | int | None) -> dict[str, str]:
     return {} if ms is None else {"exp": str(ms)}
 
 
-def receipt(row: Any) -> dict[str, Any]:
-    if isinstance(row, dict):
+def receipt(value: object) -> dict[str, Any]:
+    row = as_json_dict(value)
+    if row is not None:
         if row.get("ok") is True:
-            parse_uint64(row.get("wal_sequence"))
+            try:
+                parse_uint64(row.get("wal_sequence"))
+            except ValueError as exc:
+                raise UnexpectedResponseError("Invalid strategy receipt sequence") from exc
             return row
         if row.get("ok") is False and isinstance(row.get("code"), str):
             raise RequestRejectedError(row["code"], status=200, code=row["code"])
@@ -57,6 +62,8 @@ async def parent(api: AsyncTransport, kind: str, parent_id: int) -> dict[str, An
         "/v1/account/parents", params={"kind": kind, "parent_id": str(parent_id)}
     )
     matches = [p for p in parents if p["parent_id"] == str(parent_id)]
+    if not matches:
+        raise RequestRejectedError("Perps strategy parent was not found", status=404)
     if len(matches) != 1:
         raise UnexpectedResponseError("Expected one matching Perps strategy parent")
     return matches[0]
@@ -141,7 +148,7 @@ async def trailing_protection(
     expires_at: datetime | int | None,
 ) -> PerpsPlacedTpSlOrders:
     m = await instrument(api, market)
-    items: list[dict[str,Any]] = []
+    items: list[dict[str, Any]] = []
     for kind, leg in (("take_profit", tp), ("stop_loss", sl)):
         if leg is None:
             continue
@@ -161,24 +168,30 @@ async def trailing_protection(
         else:
             item["trigger_price_ticks"] = units(leg.trigger_price, m.price_decimals, 2**63 - 1)
         items.append(item)
-    body: dict[str,Any] = {"request_id": secrets.randbits(32), "items": items}
+    body: dict[str, Any] = {"request_id": secrets.randbits(32), "items": items}
     ms = to_epoch_ms("expires_at", expires_at)
     if ms is not None:
         body["command_deadline_ns"] = str(ms * 1_000_000)
     reply = await api.post_json("/v1/orders/batch", json=body)
-    rows = reply["results"]
+    batch = as_json_dict(reply)
+    if batch is None or not isinstance(batch.get("results"), list):
+        raise UnexpectedResponseError("Invalid Perps protection batch receipt")
+    rows = batch["results"]
     if len(rows) != len(items):
         raise UnexpectedResponseError("Incomplete position protection receipt")
-    legs:list[PerpsPlacedTpSlOrder] = []
-    for index, r in enumerate(rows):
-        if r["index"] != index:
+    legs: list[PerpsPlacedTpSlOrder] = []
+    for index, raw in enumerate(rows):
+        r = as_json_dict(raw)
+        if r is None or type(r.get("index")) is not int or r["index"] != index:
             raise UnexpectedResponseError("Position protection receipts are out of order")
-        outcome = r.get("terminal") or r
+        outcome = as_json_dict(r.get("terminal")) or r
         if r.get("error") or outcome.get("status") != "accepted":
             raise RequestRejectedError(
                 r.get("error") or outcome.get("reject_label") or "Protection refused", status=200
             )
-        legs.append(
-            PerpsPlacedTpSlOrder(order_id=parse_uint64(outcome["order_id"]))
-        )
+        try:
+            oid = PerpsOrderId(parse_uint64(outcome.get("order_id")))
+        except ValueError as exc:
+            raise UnexpectedResponseError("Missing committed Perps protection ID") from exc
+        legs.append(PerpsPlacedTpSlOrder(order_id=oid))
     return PerpsPlacedTpSlOrders(take_profit=legs[0] if tp else None, stop_loss=legs[-1])

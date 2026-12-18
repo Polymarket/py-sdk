@@ -3,27 +3,26 @@
 import base64
 import json
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Sequence
 from datetime import datetime
-from typing import Any, TypeVar, cast
+from typing import Any, TypeVar
 
 from pydantic import Field
 
 from polymarket._internal.actions.perps.paging import (
     NINETY_DAYS_MS,
     as_json_dict,
-    decode_perps_ascending_account_cursor,
-    decode_perps_descending_account_cursor,
     decode_perps_notifications_cursor,
     encode_perps_cursor,
-    interval_ms,
     parse_data_envelope,
     to_epoch_ms,
 )
 from polymarket._internal.actions.perps.retail_history import (
+    DepositRange,
     FundingRange,
     PortfolioRange,
     TimeRange,
+    WithdrawalRange,
     history,
 )
 from polymarket.clients._transport import AsyncTransport
@@ -139,7 +138,7 @@ def list_fills(
     end_ms = to_epoch_ms("end", end)
 
     async def fetch(page_cursor: str | None) -> Page[PerpsFill]:
-        data, more = parse_data_envelope(
+        reply = as_json_dict(
             await api.get_json(
                 "/v1/account/fills",
                 params={
@@ -151,10 +150,14 @@ def list_fills(
                 },
             )
         )
-        items = tuple(PerpsFill.parse_response(item) for item in data)
-        if not more or not items:
+        data, more = parse_data_envelope(reply)
+        items = PerpsFill.parse_response_list(data)
+        if not more:
             return Page(items=items, has_more=False)
-        return Page(items=items, has_more=True, next_cursor=str(items[-1].trade_id))
+        token = reply.get("cursor") if reply else None
+        if not isinstance(token, str) or not token or token == page_cursor:
+            raise UnexpectedResponseError("Invalid Perps fill cursor")
+        return Page(items=items, has_more=True, next_cursor=token)
 
     return AsyncPaginator(fetch=fetch, initial_cursor=cursor)
 
@@ -191,22 +194,25 @@ def list_deposits(
     hash: str | None = None,
     start: datetime | int | None = None,
     end: datetime | int | None = None,
+    cursor: str | None = None,
 ) -> AsyncPaginator[PerpsDeposit]:
     if deposit_status is not None and deposit_status not in _FUND_STATUSES:
         raise UserInputError(
             f"deposit_status must be one of {list(_FUND_STATUSES)}, got {deposit_status!r}"
         )
-    return _descending_history(
+    return history(
         api,
-        path="/v1/account/deposits",
-        kind="perpsDeposits",
-        model=PerpsDeposit,
-        default_window_ms=NINETY_DAYS_MS,
-        start=start,
-        end=end,
-        get_key=lambda item: str(item.get("hash")),
-        get_timestamp=lambda item: item.get("confirmed_timestamp") or item.get("created_timestamp"),
-        extra_params={"deposit_status": deposit_status, "hash": hash},
+        "/v1/account/deposits",
+        PerpsDeposit,
+        DepositRange,
+        {
+            "start_timestamp": to_epoch_ms("start", start),
+            "end_timestamp": to_epoch_ms("end", end),
+            "deposit_status": deposit_status,
+            "hash": hash,
+        },
+        cursor=cursor,
+        selector={},
     )
 
 
@@ -217,23 +223,26 @@ def list_withdrawals(
     hash: str | None = None,
     start: datetime | int | None = None,
     end: datetime | int | None = None,
+    cursor: str | None = None,
 ) -> AsyncPaginator[PerpsWithdrawal]:
     if withdrawal_status is not None and withdrawal_status not in _WITHDRAWAL_STATUSES:
         raise UserInputError(
             f"withdrawal_status must be one of {list(_WITHDRAWAL_STATUSES)},"
             f" got {withdrawal_status!r}"
         )
-    return _descending_history(
+    return history(
         api,
-        path="/v1/account/withdrawals",
-        kind="perpsWithdrawals",
-        model=PerpsWithdrawal,
-        default_window_ms=NINETY_DAYS_MS,
-        start=start,
-        end=end,
-        get_key=lambda item: str(item.get("withdraw_id")),
-        get_timestamp=lambda item: item.get("confirmed_timestamp") or item.get("created_timestamp"),
-        extra_params={"withdrawal_status": withdrawal_status, "hash": hash},
+        "/v1/account/withdrawals",
+        PerpsWithdrawal,
+        WithdrawalRange,
+        {
+            "start_timestamp": to_epoch_ms("start", start),
+            "end_timestamp": to_epoch_ms("end", end),
+            "withdrawal_status": withdrawal_status,
+            "hash": hash,
+        },
+        cursor=cursor,
+        selector={},
     )
 
 
@@ -406,139 +415,6 @@ def list_pnl_history(
         cursor=cursor,
         selector={"metric": "realized_pnl"},
     )
-
-
-def _descending_history(
-    api: AsyncTransport,
-    *,
-    path: str,
-    kind: str,
-    model: type[_M],
-    default_window_ms: int,
-    start: datetime | int | None,
-    end: datetime | int | None,
-    get_key: Callable[[dict[str, Any]], str],
-    get_timestamp: Callable[[dict[str, Any]], Any],
-    extra_params: dict[str, Any] | None = None,
-) -> AsyncPaginator[_M]:
-    start_ms = to_epoch_ms("start", start)
-    end_ms = to_epoch_ms("end", end)
-    initial_extra = {key: value for key, value in (extra_params or {}).items() if value is not None}
-
-    async def fetch(cursor: str | None) -> Page[_M]:
-        if cursor is None:
-            now = int(time.time() * 1000)
-            state: dict[str, Any] = {
-                "kind": kind,
-                "start_timestamp": start_ms if start_ms is not None else now - default_window_ms,
-                "end_timestamp": end_ms if end_ms is not None else now,
-                "seen_keys": [],
-                **initial_extra,
-            }
-        else:
-            statuses = _WITHDRAWAL_STATUSES if kind == "perpsWithdrawals" else _FUND_STATUSES
-            state = decode_perps_descending_account_cursor(
-                cursor, kind=kind, fund_statuses=statuses
-            )
-        params = {
-            key: value
-            for key, value in state.items()
-            if key not in ("kind", "seen_keys") and value is not None
-        }
-        data, more = parse_data_envelope(await api.get_json(path, params=params))
-        seen: set[str] = set(cast("list[str]", state.get("seen_keys", [])))
-        fresh: list[dict[str, Any]] = []
-        for raw_item in data:
-            item = as_json_dict(raw_item)
-            if item is not None and get_key(item) not in seen:
-                fresh.append(item)
-        items = tuple(model.parse_response(item) for item in fresh)
-        raw_last = as_json_dict(data[-1]) if data else None
-        last = fresh[-1] if fresh else None
-        cursor_ts = (
-            get_timestamp(last)
-            if last is not None
-            else get_timestamp(raw_last)
-            if raw_last is not None
-            else None
-        )
-        has_more = more and isinstance(cursor_ts, int) and cursor_ts > int(state["start_timestamp"])
-        if not has_more or not isinstance(cursor_ts, int):
-            return Page(items=items, has_more=False)
-        next_state: dict[str, Any]
-        if last is None:
-            next_state = {**state, "end_timestamp": cursor_ts - 1, "seen_keys": []}
-        else:
-            boundary: set[str] = (
-                set(cast("list[str]", state.get("seen_keys", [])))
-                if state["end_timestamp"] == cursor_ts
-                else set()
-            )
-            for item in fresh:
-                if get_timestamp(item) == cursor_ts:
-                    boundary.add(get_key(item))
-            next_state = {**state, "end_timestamp": cursor_ts, "seen_keys": sorted(boundary)}
-        return Page(items=items, has_more=True, next_cursor=encode_perps_cursor(next_state))
-
-    return AsyncPaginator(fetch=fetch)
-
-
-def _ascending_history(
-    api: AsyncTransport,
-    *,
-    path: str,
-    kind: str,
-    model: type[_M],
-    interval: PerpsPnlInterval,
-    start: datetime | int,
-    end: datetime | int | None,
-) -> AsyncPaginator[_M]:
-    if interval not in _PNL_INTERVALS:
-        raise UserInputError(f"interval must be one of {list(_PNL_INTERVALS)}, got {interval!r}")
-    start_ms = to_epoch_ms("start", start)
-    end_ms = to_epoch_ms("end", end)
-
-    async def fetch(cursor: str | None) -> Page[_M]:
-        if cursor is None:
-            state: dict[str, Any] = {
-                "kind": kind,
-                "interval": interval,
-                "start_timestamp": start_ms,
-                "end_timestamp": end_ms if end_ms is not None else int(time.time() * 1000),
-            }
-        else:
-            state = decode_perps_ascending_account_cursor(
-                cursor, kind=kind, intervals=_PNL_INTERVALS
-            )
-        data, more = parse_data_envelope(
-            await api.get_json(
-                path,
-                params={
-                    "interval": state["interval"],
-                    "start_timestamp": state["start_timestamp"],
-                    "end_timestamp": state["end_timestamp"],
-                },
-            )
-        )
-        items = tuple(model.parse_response(item) for item in data)
-        last_ts = _point_timestamp(data[-1]) if data else None
-        has_more = more and isinstance(last_ts, int) and last_ts < int(state["end_timestamp"])
-        next_cursor = None
-        if has_more and isinstance(last_ts, int):
-            next_cursor = encode_perps_cursor(
-                {**state, "start_timestamp": last_ts + interval_ms(state["interval"])}
-            )
-        return Page(items=items, has_more=has_more, next_cursor=next_cursor)
-
-    return AsyncPaginator(fetch=fetch)
-
-
-def _point_timestamp(item: object) -> int | None:
-    if isinstance(item, list):
-        entries = cast("list[object]", item)
-        if entries and isinstance(entries[0], int):
-            return entries[0]
-    return None
 
 
 __all__ = [

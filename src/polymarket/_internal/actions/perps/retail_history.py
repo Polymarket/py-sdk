@@ -1,14 +1,21 @@
 """Certified account histories and their query-bound continuation cursors."""
 
-from typing import Any, TypeVar
+from typing import Any, Literal, TypeVar
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
-from polymarket._internal.actions.perps.paging import decode_perps_cursor, encode_perps_cursor
+from polymarket._internal.actions.perps.paging import (
+    as_json_dict,
+    decode_perps_cursor,
+    encode_perps_cursor,
+)
 from polymarket.clients._transport import AsyncTransport
 from polymarket.errors import UnexpectedResponseError, UserInputError
 from polymarket.models.base import BaseModel as SdkModel
-from polymarket.models.perps.types import PerpsPnlInterval
+from polymarket.models.perps.types import (
+    PerpsDepositStatus,
+    PerpsPnlInterval,
+)
 from polymarket.pagination import AsyncPaginator, Page
 
 _T = TypeVar("_T", bound=SdkModel)
@@ -24,6 +31,21 @@ class TimeRange(BaseModel):
         if self.start_timestamp > self.end_timestamp:
             raise ValueError("start must be at or before end")
         return self
+
+
+class MoneyRange(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    start_timestamp: int | None = Field(default=None, ge=0)
+    end_timestamp: int | None = Field(default=None, ge=0)
+    hash: str | None = None
+
+
+class DepositRange(MoneyRange):
+    deposit_status: PerpsDepositStatus | None = None
+
+
+class WithdrawalRange(MoneyRange):
+    withdrawal_status: Literal["pending", "confirmed", "removed", "failed"] | None = None
 
 
 class PortfolioRange(TimeRange):
@@ -75,9 +97,11 @@ def history(
         else:
             assert initial is not None
             filters = initial
-        reply = await api.get_json(path, params={**filters, **selector, "cursor": upstream})
+        reply = as_json_dict(
+            await api.get_json(path, params={**filters, **selector, "cursor": upstream})
+        )
         if (
-            not isinstance(reply, dict)
+            reply is None
             or type(reply.get("more")) is not bool
             or ("metric" in selector and selector["metric"] != reply.get("metric"))
         ):

@@ -12,10 +12,9 @@ import pytest
 from polymarket import ApiKeyCreds, AsyncPublicClient, AsyncSecureClient
 from polymarket._internal.actions.perps.position_snapshots import (
     build_position_snapshot_selection,
-    fetch_own_position_snapshots,
 )
 from polymarket.clients._transport import AsyncTransport
-from polymarket.errors import RequestRejectedError, UnexpectedResponseError, UserInputError
+from polymarket.errors import UnexpectedResponseError, UserInputError
 from polymarket.models.perps.position_snapshots import (
     PerpsPositionSnapshotFill,
     PerpsPositionSnapshots,
@@ -188,48 +187,39 @@ async def _test_public_client_request_is_anonymous_and_preserves_order(secure: b
     assert len(captured) == 1
 
 
-async def _test_owner_resolution_and_invalid_auth_do_not_fall_back_to_anonymous() -> None:
-    paths: list[str] = []
-    denied = False
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        paths.append(request.url.path)
-        assert request.headers["POLYMARKET-PROXY"] == "proxy"
-        assert request.headers["POLYMARKET-SECRET"] == "secret"
-        if request.url.path == "/v1/account/credentials":
-            if denied:
-                return httpx.Response(401, json={"error": "invalid credentials"})
-            return httpx.Response(
-                200, json={"address": "0x1111111111111111111111111111111111111111", "keys": []}
-            )
-        assert (
-            json.loads(request.content)["address"] == "0x1111111111111111111111111111111111111111"
-        )
-        return httpx.Response(200, json={"active": [], "history": [], "history_as_of_at": 0})
-
-    async def headers(method: str, path: str, body: str | None) -> dict[str, str]:
-        return {"POLYMARKET-PROXY": "proxy", "POLYMARKET-SECRET": "secret"}
-
-    async with httpx.AsyncClient(
-        base_url="https://perps.test", transport=httpx.MockTransport(handler)
-    ) as http:
-        api = AsyncTransport(base_url="https://perps.test", client=http, header_resolver=headers)
-        with pytest.raises(UserInputError):
-            await fetch_own_position_snapshots(api)
-        assert paths == []
-        await fetch_own_position_snapshots(api, active_instrument_ids=(7,))
-        assert paths == ["/v1/account/credentials", "/v1/info/position-snapshots"]
-        denied = True
-        with pytest.raises(RequestRejectedError):
-            await fetch_own_position_snapshots(api, active_instrument_ids=(7,))
-        assert paths[-1] == "/v1/account/credentials"
-        assert len(paths) == 3
-
-
 @pytest.mark.parametrize("secure", [False, True])
 def test_public_client_request_is_anonymous_and_preserves_order(secure: bool) -> None:
     asyncio.run(_test_public_client_request_is_anonymous_and_preserves_order(secure))
 
 
-def test_owner_resolution_and_invalid_auth_do_not_fall_back_to_anonymous() -> None:
-    asyncio.run(_test_owner_resolution_and_invalid_auth_do_not_fall_back_to_anonymous())
+def test_session_reads_snapshot_for_its_wallet(monkeypatch: pytest.MonkeyPatch) -> None:
+    from eth_account import Account
+    from perps_retail_fixture import vector_key
+
+    from polymarket.perps import PerpsSession
+
+    async def run() -> None:
+        owner = Account.create()
+        session = PerpsSession(
+            chain_id=137,
+            credential=vector_key(),
+            owner_signer=owner,
+            rest_url="https://perps.test",
+            account_ws_url="ws://localhost",
+            order_ws_url="ws://localhost",
+        )
+
+        async def response(path: str, *, json: dict[str, Any]) -> dict[str, Any]:
+            assert path == "/v1/info/position-snapshots"
+            assert json == {
+                "address": owner.address,
+                "active_instrument_ids": [7],
+                "history_fills": [],
+            }
+            return {"active": [], "history": [], "history_as_of_at": 0}
+
+        monkeypatch.setattr(session._api, "post_json", response)
+        async with session:
+            await session.fetch_position_snapshots(active_instrument_ids=[7])
+
+    asyncio.run(run())

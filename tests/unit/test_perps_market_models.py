@@ -55,8 +55,8 @@ _TIMESTAMP = datetime(2025, 7, 2, 23, 46, 40, tzinfo=UTC)
                 "price_bounds": Decimal,
                 "liquidation_fee": Decimal,
                 "min_notional": Decimal,
-                "max_market_notional": Decimal,
-                "max_limit_notional": Decimal,
+                "max_market_notional": Decimal | None,
+                "max_limit_notional": Decimal | None,
                 "fee_override": PerpsFeeOverride | None,
                 "funding_multiplier": PerpsFundingMultiplier | None,
             },
@@ -81,11 +81,11 @@ _TIMESTAMP = datetime(2025, 7, 2, 23, 46, 40, tzinfo=UTC)
             {
                 "index_price": Decimal,
                 "mark_price": Decimal,
-                "last_price": Decimal,
-                "mid_price": Decimal,
+                "last_price": Decimal | None,
+                "mid_price": Decimal | None,
                 "open_interest": Decimal,
                 "funding_rate": Decimal,
-                "next_funding": datetime,
+                "next_funding": datetime | None,
             },
         ),
         (
@@ -153,7 +153,7 @@ def test_public_annotations_are_canonical(model: type[object], fields: dict[str,
 def test_generated_signatures_use_canonical_types_and_compact_aliases() -> None:
     ticker_parameters = inspect.signature(PerpsTickerUpdate).parameters
     assert ticker_parameters["idx"].annotation is Decimal
-    assert ticker_parameters["nxf"].annotation is datetime
+    assert ticker_parameters["nxf"].annotation == (datetime | None)
 
     trade_parameters = inspect.signature(PerpsTrade).parameters
     assert trade_parameters["price"].annotation is Decimal

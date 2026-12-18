@@ -11,13 +11,12 @@ import pytest
 from eth_account import Account
 
 from polymarket._internal.actions.perps.signing import (
-    build_perps_create_proxy_typed_data,
     build_perps_op_typed_data,
     build_perps_withdraw_typed_data,
     compact_signable_value,
     hash_perps_op,
     sign_owner_typed_data,
-    sign_perps_op_with_key,
+    sign_perps_op,
 )
 
 _PRIVATE_KEY = "0x0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
@@ -163,8 +162,8 @@ _OP_VECTORS: list[dict[str, Any]] = [
 @pytest.mark.parametrize("vector", _OP_VECTORS, ids=lambda vector: vector["name"])
 def test_perps_op_signing_matches_typescript_vectors(vector: dict[str, Any]) -> None:
     assert hash_perps_op(vector["op"]) == vector["data"]
-    signature = sign_perps_op_with_key(
-        _PRIVATE_KEY,
+    signature = sign_perps_op(
+        Account.from_key(_PRIVATE_KEY),
         chain_id=_CHAIN_ID,
         op=vector["op"],
         salt=vector["salt"],
@@ -187,25 +186,6 @@ def test_op_typed_data_payload_shape() -> None:
     assert payload["domain"] == {"name": "Polymarket", "version": "1", "chainId": _CHAIN_ID}
     assert payload["message"]["salt"] == 2
     assert payload["message"]["ts"] == 3
-
-
-def test_create_proxy_signature_matches_typescript_vector() -> None:
-    signer = Account.from_key(_PRIVATE_KEY)
-    signature = sign_owner_typed_data(
-        signer,
-        build_perps_create_proxy_typed_data(
-            chain_id=_CHAIN_ID,
-            proxy="0x9965507D1a55bcC2695C58ba16FB37d819B0A4dc",
-            expires_at_ms=1752000000000,
-            salt=4242,
-            timestamp_ms=1751500000007,
-        ),
-        what="Perps proxy credentials request",
-    )
-    assert signature == (
-        "0x64e2d5aef2aeb5e58072ebb63f8419ba0f89d1de34635a007ef648db9e6ac6f3"
-        "01997797def6e6a5b118f09fb1da0e3f58a55c34a871968e13227ae40eabf9341c"
-    )
 
 
 def test_withdraw_signature_matches_typescript_vector() -> None:

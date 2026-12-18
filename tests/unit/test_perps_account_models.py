@@ -7,6 +7,7 @@ from typing import Any, cast, get_type_hints
 
 import pytest
 
+from polymarket._internal.streams.perps.account_events import account_events
 from polymarket.errors import UnexpectedResponseError
 from polymarket.models.perps.account import (
     PerpsAccountStats,
@@ -17,9 +18,7 @@ from polymarket.models.perps.account import (
     PerpsPnlPoint,
     PerpsPortfolio,
     PerpsPosition,
-    PerpsProxyKey,
 )
-from polymarket.models.perps.events import parse_perps_session_event
 from polymarket.models.perps.funds import (
     PerpsDeposit,
     PerpsDepositUpdate,
@@ -47,7 +46,7 @@ def test_account_and_funds_annotations_expose_canonical_types_with_extras() -> N
             "initial_margin": Decimal,
             "maintenance_margin": Decimal,
             "position_value": Decimal,
-            "liquidation_price": Decimal,
+            "liquidation_price": Decimal | None,
             "unrealized_pnl": Decimal,
             "return_on_equity": Decimal,
             "cumulative_funding": Decimal,
@@ -68,7 +67,6 @@ def test_account_and_funds_annotations_expose_canonical_types_with_extras() -> N
         },
         PerpsEquityPoint: {"timestamp": datetime, "equity": Decimal},
         PerpsPnlPoint: {"timestamp": datetime, "pnl": Decimal},
-        PerpsProxyKey: {"expires_at": datetime},
         PerpsDeposit: {
             "amount": Decimal,
             "created_at": datetime,
@@ -101,10 +99,6 @@ def test_model_signatures_expose_canonical_types_and_wire_aliases() -> None:
     funding = inspect.signature(PerpsFundingPayment).parameters
     assert funding["funding"].annotation is Decimal
     assert funding["timestamp"].annotation is datetime
-
-    proxy = inspect.signature(PerpsProxyKey).parameters
-    assert "expiry" in proxy
-    assert proxy["expiry"].annotation is datetime
 
     deposit = inspect.signature(PerpsDeposit).parameters
     assert deposit["amount"].annotation is Decimal
@@ -240,19 +234,6 @@ def test_optional_transaction_hash_placeholders_normalize_to_none(placeholder: s
     assert withdrawal.hash is None
 
 
-def test_proxy_expiry_normalizes_nanoseconds_before_epoch_ms_parsing() -> None:
-    proxy = PerpsProxyKey.parse_response(
-        {"proxy": "0xproxy", "label": "bot", "expiry": _EPOCH_MS * 1_000_000}
-    )
-    assert proxy.expires_at == _TIMESTAMP
-
-
-@pytest.mark.parametrize("raw", [str(_EPOCH_MS), float(_EPOCH_MS), True, None])
-def test_proxy_expiry_preserves_strict_epoch_ms_grammar(raw: object) -> None:
-    with pytest.raises(UnexpectedResponseError):
-        PerpsProxyKey.parse_response({"proxy": "0xproxy", "expiry": raw})
-
-
 def _risk_portfolio() -> dict[str, object]:
     return {
         "positions": [
@@ -292,17 +273,35 @@ def test_portfolio_preserves_exact_available_margin_and_risk_tiers() -> None:
     assert portfolio.margin.available_order_margin == Decimal("9007199254740992.00000001")
     assert portfolio.fee_tier == 2
     assert portfolio.positions[0].adl_index == 3
-    event = parse_perps_session_event(
+
+
+def test_nullable_position_risk_fields_are_delivered_without_resync() -> None:
+    data = cast(dict[str, Any], _risk_portfolio())
+    pos = data["positions"][0]
+    image = {
+        **data,
+        **data["margin"],
+        "equity": "100",
+        "positions": [
+            {
+                **pos,
+                "market": pos["instrument_id"],
+                "accumulated_funding": pos["cumulative_funding"],
+                "liquidation_price": None,
+                "adl_index": None,
+            }
+        ],
+    }
+    [event] = account_events(
         {
-            "ch": "portfolio",
-            "ts": _EPOCH_MS + 1,
-            "ets": _EPOCH_MS,
-            "sq": 1,
-            "data": _risk_portfolio(),
+            "type": "order_lifecycle",
+            "seq": "18446744073709551615",
+            "timestamp": _EPOCH_MS,
+            "changes": [{"family": "portfolio", "facts": image}],
         }
     )
-    assert event is not None and event.type == "portfolio"
-    assert event.payload == portfolio
+    assert event.type == "portfolio" and event.payload.positions[0].adl_index is None
+    assert event.payload.positions[0].liquidation_price is None
 
 
 @pytest.mark.parametrize("field", ["fee_tier", "available_order_margin", "adl_index"])

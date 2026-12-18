@@ -12,21 +12,12 @@ from pydantic.fields import FieldInfo
 
 from polymarket.models.perps import PerpsPositionDeleveragedNotification
 from polymarket.models.perps.events import (
-    PerpsBookEvent,
-    PerpsCandleEvent,
-    PerpsDepositEvent,
-    PerpsFundingEvent,
     PerpsMarketEvent,
     PerpsNotificationEvent,
-    PerpsOrderEvent,
     PerpsResyncEvent,
-    PerpsTickerEvent,
-    PerpsTpSlEvent,
+    PerpsSessionEvent,
     PerpsTradeEvent,
     _SessionUpdateEvent,  # pyright: ignore[reportPrivateUsage]
-    parse_perps_market_event,
-    parse_perps_market_events,
-    parse_perps_session_event,
 )
 from polymarket.models.perps.notifications import (
     PerpsCrossLiquidationWarningNotification,
@@ -39,118 +30,6 @@ from polymarket.models.perps.notifications import (
     PerpsPositionLiquidatedNotification,
 )
 from polymarket.models.perps.orders import PerpsOrder
-
-
-def _order_update(order_id: int = 5) -> dict[str, object]:
-    return {
-        "oid": order_id,
-        "iid": 1,
-        "buy": True,
-        "p": "0.5",
-        "qty": "10",
-        "tif": "gtc",
-        "po": False,
-        "ro": True,
-        "status": "open",
-        "rest": "10",
-        "fill": "0",
-        "cts": 1751500000000,
-        "uts": 1751500000001,
-    }
-
-
-def test_book_event_injects_instrument_id_from_channel() -> None:
-    event = parse_perps_market_event(
-        {
-            "ch": "book::7",
-            "ts": 1751500000000,
-            "ets": 1751499999000,
-            "sq": 3,
-            "data": {"b": [["0.5", "10"]], "a": [["0.6", "4"]]},
-        }
-    )
-    assert isinstance(event, PerpsBookEvent)
-    assert event.topic == "perps.book"
-    assert event.payload.instrument_id == 7
-    assert event.payload.bids[0].price == Decimal("0.5")
-    assert event.sequence == 3
-
-
-def test_candle_event_parses_interval_and_tuples() -> None:
-    event = parse_perps_market_event(
-        {
-            "ch": "klines::7::5m",
-            "ts": 1751500000000,
-            "ets": 1751499999000,
-            "sq": 1,
-            "data": [[1751500000000, "1", "2", "0.5", "1.5", "100", 3]],
-        }
-    )
-    assert isinstance(event, PerpsCandleEvent)
-    assert event.payload.interval == "5m"
-    assert event.payload.candles[0].close == Decimal("1.5")
-    assert event.payload.candles[0].trades == 3
-
-
-def test_ticker_event_parses_compact_payload() -> None:
-    event = parse_perps_market_event(
-        {
-            "ch": "tickers::all",
-            "ts": 1751500000000,
-            "ets": 1751499999000,
-            "sq": 2,
-            "data": {
-                "iid": 4,
-                "idx": "100",
-                "mark": "101",
-                "last": "100.5",
-                "mid": "100.6",
-                "oi": "5000",
-                "fr": "0.0001",
-                "nxf": 1751503600000,
-            },
-        }
-    )
-    assert isinstance(event, PerpsTickerEvent)
-    assert event.payload.instrument_id == 4
-    assert event.payload.mark_price == Decimal("101")
-
-
-def test_non_event_frames_are_ignored_not_dropped() -> None:
-    events, dropped = parse_perps_market_events({"id": 0, "data": {"status": "ok"}})
-    assert events == []
-    assert dropped == 0
-
-
-def test_malformed_channel_frames_count_as_dropped() -> None:
-    events, dropped = parse_perps_market_events(
-        {
-            "ch": "book::7",
-            "ts": 1751500000000,
-            "ets": 1751499999000,
-            "sq": 1,
-            "data": {"bogus": True},
-        }
-    )
-    assert events == []
-    assert dropped == 1
-
-
-def test_session_order_event_normalizes_compact_order() -> None:
-    event = parse_perps_session_event(
-        {
-            "ch": "orders",
-            "ts": 1751500000000,
-            "ets": 1751499999000,
-            "sq": 9,
-            "data": _order_update(),
-        }
-    )
-    assert isinstance(event, PerpsOrderEvent)
-    assert event.payload.id == 5
-    assert event.payload.reduce_only is True
-    assert event.payload.side == "BUY"
-    assert event.payload.status == "open"
 
 
 def test_order_model_normalizes_reduce_only_response_field() -> None:
@@ -173,73 +52,6 @@ def test_order_model_normalizes_reduce_only_response_field() -> None:
     )
 
     assert order.reduce_only is True
-
-
-def test_session_funding_event_parses_compact_payload() -> None:
-    event = parse_perps_session_event(
-        {
-            "ch": "funding",
-            "ts": 1751500000000,
-            "ets": 1751499999000,
-            "sq": 4,
-            "data": {
-                "id": 3055723280187747,
-                "iid": 7,
-                "sz": "10",
-                "fr": "0.0001",
-                "fua": "USDC",
-                "fund": "0.5",
-                "ts": 1751500000000,
-            },
-        }
-    )
-    assert isinstance(event, PerpsFundingEvent)
-    assert event.payload.id == 3055723280187747
-    assert event.payload.instrument_id == 7
-    assert event.payload.funding == Decimal("0.5")
-
-
-@pytest.mark.parametrize("status", ["armed", "activated", "expired"])
-def test_session_tpsl_event_parses_lifecycle_update(status: str) -> None:
-    event = parse_perps_session_event(
-        {
-            "ch": "tpsl::12",
-            "ts": 1751500000000,
-            "ets": 1751499999000,
-            "sq": 1,
-            "data": {"oid": 44, "st": status},
-        }
-    )
-    assert isinstance(event, PerpsTpSlEvent)
-    assert event.payload.order_id == 44
-    assert event.payload.status == status
-
-
-def test_session_deposit_event_normalizes_placeholder_hash() -> None:
-    event = parse_perps_session_event(
-        {
-            "ch": "deposits",
-            "ts": 1751500000000,
-            "ets": 1751499999000,
-            "sq": 1,
-            "data": {"hash": "0x", "asset": "USDC", "amount": "10", "status": "pending"},
-        }
-    )
-    assert isinstance(event, PerpsDepositEvent)
-    assert event.payload.hash is None
-    assert event.payload.amount == Decimal("10")
-
-
-@pytest.mark.parametrize(
-    "frame",
-    [
-        {"id": 1, "data": [{"status": "ok", "oid": 2}]},
-        {"ch": "unknown-channel", "ts": 1, "ets": 1751499999000, "sq": 1, "data": {}},
-        "not-a-dict",
-    ],
-)
-def test_session_parser_returns_none_for_non_events(frame: object) -> None:
-    assert parse_perps_session_event(frame) is None
 
 
 def _notification_frame(notification: dict[str, object]) -> dict[str, object]:
@@ -267,7 +79,7 @@ def _position_change_notification(**overrides: object) -> dict[str, object]:
 
 
 def test_session_notification_event_parses_position_change() -> None:
-    event = parse_perps_session_event(
+    event = parse_notification(
         _notification_frame(_position_change_notification(order_type="stop_loss"))
     )
     assert isinstance(event, PerpsNotificationEvent)
@@ -279,7 +91,7 @@ def test_session_notification_event_parses_position_change() -> None:
 
 
 def test_session_notification_event_parses_position_closed_without_order_type() -> None:
-    event = parse_perps_session_event(
+    event = parse_notification(
         _notification_frame(
             {
                 "id": "5f4a3c2b-1d0e-49f8-a7b6-c5d4e3f2a1b0",
@@ -299,7 +111,7 @@ def test_session_notification_event_parses_position_closed_without_order_type() 
 
 
 def test_session_notification_event_parses_liquidation_warning_variants() -> None:
-    isolated = parse_perps_session_event(
+    isolated = parse_notification(
         _notification_frame(
             {
                 "id": "5f4a3c2b-1d0e-49f8-a7b6-c5d4e3f2a1b0",
@@ -315,7 +127,7 @@ def test_session_notification_event_parses_liquidation_warning_variants() -> Non
     assert isinstance(isolated.payload, PerpsIsolatedLiquidationWarningNotification)
     assert isolated.payload.liquidation_price == Decimal("95")
 
-    cross = parse_perps_session_event(
+    cross = parse_notification(
         _notification_frame(
             {
                 "id": "5f4a3c2b-1d0e-49f8-a7b6-c5d4e3f2a1b0",
@@ -333,7 +145,7 @@ def test_session_notification_event_parses_liquidation_warning_variants() -> Non
 
 
 def test_session_notification_event_parses_position_liquidated_with_null_pnl() -> None:
-    event = parse_perps_session_event(
+    event = parse_notification(
         _notification_frame(
             {
                 "id": "5f4a3c2b-1d0e-49f8-a7b6-c5d4e3f2a1b0",
@@ -355,7 +167,7 @@ def test_session_notification_event_parses_position_liquidated_with_null_pnl() -
 
 def test_session_notification_with_unknown_type_fails_validation() -> None:
     with pytest.raises(ValidationError):
-        parse_perps_session_event(
+        parse_notification(
             _notification_frame(
                 {"id": "5f4a3c2b-1d0e-49f8-a7b6-c5d4e3f2a1b0", "type": "new_notification_kind"}
             )
@@ -364,7 +176,7 @@ def test_session_notification_with_unknown_type_fails_validation() -> None:
 
 @pytest.mark.parametrize("margin_type", ["cross", "isolated"])
 def test_session_notification_parses_adl_with_exact_decimals(margin_type: str) -> None:
-    event = parse_perps_session_event(
+    event = parse_notification(
         _notification_frame(
             {
                 "id": "5f4a3c2b-1d0e-49f8-a7b6-c5d4e3f2a1b0",
@@ -409,11 +221,11 @@ def test_adl_history_requires_concrete_instrument_and_settlement_values(field: s
 @pytest.mark.parametrize("value", [True, [], object()])
 def test_notification_decimal_fields_keep_exact_perps_validation(value: object) -> None:
     with pytest.raises(ValidationError, match="expected decimal-ish value"):
-        parse_perps_session_event(_notification_frame(_position_change_notification(size=value)))
+        parse_notification(_notification_frame(_position_change_notification(size=value)))
 
 
 def test_notification_decimal_fields_accept_numbers_via_exact_string_conversion() -> None:
-    event = parse_perps_session_event(
+    event = parse_notification(
         _notification_frame(_position_change_notification(size=2, avg_price=99.25))
     )
     assert isinstance(event, PerpsNotificationEvent)
@@ -426,12 +238,12 @@ def test_notification_decimal_fields_accept_numbers_via_exact_string_conversion(
 def test_required_event_timestamp_keeps_exact_epoch_ms_validation(timestamp: object) -> None:
     frame = _notification_frame(_position_change_notification())
     frame["ts"] = timestamp
-    with pytest.raises(ValidationError, match="epoch-ms timestamp"):
-        parse_perps_session_event(frame)
+    with pytest.raises(ValidationError):
+        parse_notification(frame)
 
 
 def test_required_event_timestamp_rejects_invalid_value_in_generic_mapping() -> None:
-    with pytest.raises(ValidationError, match="epoch-ms timestamp"):
+    with pytest.raises(ValidationError):
         PerpsNotificationEvent.model_validate(
             UserDict(
                 {
@@ -457,12 +269,12 @@ def test_resync_optional_timestamp_preserves_missing_none_and_epoch_ms_semantics
 
 @pytest.mark.parametrize("timestamp", [True, 1751500000000.0, "1751500000000"])
 def test_resync_optional_timestamp_rejects_non_epoch_ms_values(timestamp: object) -> None:
-    with pytest.raises(ValidationError, match="epoch-ms timestamp"):
+    with pytest.raises(ValidationError):
         PerpsResyncEvent.model_validate({"reason": "reconnect", "timestamp": timestamp})
 
 
 def test_resync_timestamp_rejects_invalid_value_in_generic_mapping() -> None:
-    with pytest.raises(ValidationError, match="epoch-ms timestamp"):
+    with pytest.raises(ValidationError):
         PerpsResyncEvent.model_validate(
             UserDict({"reason": "reconnect", "timestamp": "1751500000000"})
         )
@@ -495,12 +307,12 @@ def test_notification_entry_timestamp_aliases_reject_bool(field: str) -> None:
         "ts": 1751500000000,
     }
     data[field] = True
-    with pytest.raises(ValidationError, match="epoch-ms timestamp"):
+    with pytest.raises(ValidationError):
         PerpsNotificationEntry.model_validate(data)
 
 
 def test_notification_entry_rejects_invalid_timestamp_in_generic_mapping() -> None:
-    with pytest.raises(ValidationError, match="epoch-ms timestamp"):
+    with pytest.raises(ValidationError):
         PerpsNotificationEntry.model_validate(
             UserDict(
                 {
@@ -527,7 +339,7 @@ def test_perps_notification_and_event_annotations_expose_canonical_types() -> No
     assert deleveraged_hints["pnl"] is Decimal
     assert entry_hints["read_at"] == datetime | None
     assert entry_hints["timestamp"] is datetime
-    assert trade_hints["timestamp"] is datetime
+    assert trade_hints["timestamp"] == (datetime | None)
     assert resync_hints["timestamp"] == datetime | None
 
 
@@ -559,12 +371,12 @@ def test_model_signatures_expose_canonical_types_and_timestamp_alias() -> None:
     assert entry_params["read_at"].annotation == datetime | None
     assert entry_params["ts"].annotation is datetime
     assert "timestamp" not in entry_params
-    assert trade_params["timestamp"].annotation is datetime
+    assert trade_params["timestamp"].annotation == (datetime | None)
     assert resync_params["timestamp"].annotation == datetime | None
 
 
 def test_notifications_resync_frame_parses_as_server_resync_event() -> None:
-    event = parse_perps_session_event(
+    event = parse_notification(
         {
             "ch": "notifications",
             "ts": 1751500000000,
@@ -580,121 +392,64 @@ def test_notifications_resync_frame_parses_as_server_resync_event() -> None:
     assert event.timestamp is not None
 
 
-@pytest.mark.parametrize(
-    "frame",
-    [
-        {"ch": "trades::1", "data": []},
-        {"ch": "book::1", "data": {"b": [], "a": []}},
-        {"ch": "bbo::1", "data": {"iid": 1, "bp": "1", "bq": "2", "ap": "3", "aq": "4"}},
-        {
-            "ch": "tickers::all",
+def parse_notification(facts: dict[str, object]) -> PerpsSessionEvent:
+    from polymarket._internal.streams.perps.account_events import account_events
+
+    return next(account_events({"type": "notification", "facts": facts}))
+
+
+@pytest.mark.parametrize("kind", ["candle", "tickers", "statistics"])
+def test_public_state_and_native_precision(kind: str) -> None:
+    from polymarket._internal.streams.perps.market_frames import InstrumentScale, parse_market_frame
+
+    scale = InstrumentScale(instrument_id=7, price_decimals=3, quantity_decimals=2)
+    common = {
+        "type": kind,
+        "schema": 0,
+        "wal_identity": "1",
+        "market": 7,
+        "seq": str(2**64 - 1),
+        "ts": 1751500000000,
+        "ets": None,
+        "sq": str(2**64 - 1),
+    }
+    if kind == "candle":
+        data = {
+            "interval": "5m",
+            "status": "pending",
+            "candles": [["1000000000", "12345", "12346", "12344", "12345", "2", str(2**90), False]],
+        }
+    elif kind == "tickers":
+        data = {
+            "ch": "tickers::7",
             "data": {
-                "iid": 1,
+                "iid": 7,
                 "idx": "1",
-                "mark": "1",
-                "last": "1",
-                "mid": "1",
-                "oi": "0",
-                "fr": "0",
-                "nxf": 1751500000000,
+                "mark": "2",
+                "last": None,
+                "mid": None,
+                "oi": "3",
+                "fr": "0.1",
+                "nxf": None,
             },
-        },
-        {"ch": "statistics::all", "data": {"iid": 1, "vol": "0", "open": "1", "klines": []}},
-        {"ch": "klines::1::1m", "data": []},
-    ],
-)
-def test_market_horizon_is_distinct_from_send_time(frame: dict[str, object]) -> None:
-    wire = {**frame, "ts": 1751500000100, "ets": 1751500000000, "sq": 42}
-    event = parse_perps_market_event(wire)
-    assert event is not None
-    assert event.event_timestamp == datetime.fromtimestamp(1751500000, tz=UTC)
-    assert event.timestamp == datetime.fromtimestamp(1751500000.1, tz=UTC)
-    unknown = parse_perps_market_event({**wire, "ets": 0})
-    assert unknown is not None and unknown.event_timestamp is None
-    del wire["ets"]
-    with pytest.raises(ValidationError):
-        parse_perps_market_event(wire)
-
-
-@pytest.mark.parametrize(
-    "frame",
-    [
-        {"ch": "balances", "data": {"asset": "USDC", "balance": "10", "value": "10"}},
-        {
-            "ch": "portfolio",
+        }
+    else:
+        data = {
+            "ch": "statistics::7",
             "data": {
-                "positions": [],
-                "margin": {
-                    "total_account_value": "10",
-                    "total_initial_margin": "0",
-                    "total_maintenance_margin": "0",
-                    "total_position_value": "0",
-                    "available_order_margin": "10",
-                },
-                "fee_tier": 0,
-                "withdrawable": "10",
-                "in_liquidation": False,
-                "timestamp": 1751500000000,
+                "iid": 7,
+                "vol": "10",
+                "open": "2",
+                "klines": [[1751500000000, "1", "2", "1", "2", "10", str(2**90)]],
             },
-        },
-        {"ch": "orders", "data": _order_update()},
-        {"ch": "fills", "data": []},
-        {"ch": "builderFills", "data": []},
-        {
-            "ch": "funding",
-            "data": {
-                "id": 1,
-                "iid": 1,
-                "sz": "10",
-                "fr": "0.0001",
-                "fua": "USDC",
-                "fund": "0.5",
-                "ts": 1751500000000,
-            },
-        },
-        {"ch": "deposits", "data": {"asset": "USDC", "amount": "10", "status": "pending"}},
-        {
-            "ch": "withdrawals",
-            "data": {
-                "withdraw_id": "1",
-                "asset": "USDC",
-                "amount": "10",
-                "fee": "0",
-                "status": "pending",
-                "to": "0x" + "11" * 20,
-            },
-        },
-        {"ch": "notifications", "data": _position_change_notification()},
-        {"ch": "tpsl::1", "data": {"oid": 1, "st": "armed"}},
-        {"ch": "notifications", "type": "resync"},
-    ],
-)
-def test_session_horizon_including_recovery_has_no_send_time_fallback(
-    frame: dict[str, object],
-) -> None:
-    wire = {**frame, "ts": 1751500000100, "ets": 1751500000000, "sq": 42}
-    event = parse_perps_session_event(wire)
-    assert event is not None
-    assert event.event_timestamp == datetime.fromtimestamp(1751500000, tz=UTC)
-    assert event.timestamp == datetime.fromtimestamp(1751500000.1, tz=UTC)
-    unknown = parse_perps_session_event({**wire, "ets": 0})
-    assert unknown is not None and unknown.event_timestamp is None
-    del wire["ets"]
-    with pytest.raises(ValidationError):
-        parse_perps_session_event(wire)
-    assert PerpsResyncEvent(reason="reconnect").event_timestamp is None
-
-
-@pytest.mark.parametrize("horizon", [None, True, -1, 1751500000000.0, "1751500000000"])
-def test_wire_horizons_require_integer_even_when_canonical_unknown_is_none(horizon: object) -> None:
-    with pytest.raises(ValidationError):
-        parse_perps_market_event(
-            {"ch": "trades::1", "ts": 1751500000000, "sq": 1, "ets": horizon, "data": []}
-        )
-    frames: tuple[dict[str, object], ...] = (
-        {"ch": "builderFills", "data": []},
-        {"ch": "notifications", "type": "resync"},
-    )
-    for frame in frames:
-        with pytest.raises(ValidationError):
-            parse_perps_session_event({**frame, "ts": 1751500000000, "sq": 1, "ets": horizon})
+        }
+    event = parse_market_frame({**common, **data}, {7: scale})
+    assert event and event.sequence == 2**64 - 1 and event.event_timestamp is None
+    if event.type == "candle":
+        bar = event.payload.candles[0]
+        assert event.status == "pending" and not bar.closed and bar.close == Decimal("12.345")
+        assert bar.trades == 2**90
+    elif event.type == "ticker":
+        assert event.payload.last_price is None and event.payload.next_funding is None
+    elif event.type == "statistic":
+        assert event.payload.klines[0].trades == 2**90

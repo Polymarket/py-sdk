@@ -14,6 +14,7 @@ from polymarket import (
     PerpsInstrumentCategory,
     PerpsInstrumentLogo,
     PerpsKnownInstrumentCategory,
+    PerpsOrderTarget,
 )
 from polymarket.models.perps import (
     PerpsBuilderApproval,
@@ -96,7 +97,7 @@ if TYPE_CHECKING:
         assert_type(pages, AsyncPaginator[PerpsInternalTransfer])
         async for page in pages:
             for transfer in page.items:
-                assert_type(transfer.amount, Decimal)
+                assert_type(transfer.amount, Decimal | None)
                 assert_type(transfer.created_at, datetime)
                 assert_type(transfer.transfer_id, PerpsInternalTransferId)
 
@@ -180,20 +181,25 @@ if TYPE_CHECKING:
         )
         assert_type(
             await session.cancel_order(
+                instrument_id=1,
                 order_id=1,
                 retry=PerpsCancelRetryOptions(max_attempts=2, max_elapsed_s=1.0),
             ),
             PerpsCancelOrderResult,
         )
         assert_type(
-            await session.cancel_order(client_order_id="aabbccddeeff00112233445566778899"),
+            await session.cancel_order(
+                instrument_id=1, client_order_id="aabbccddeeff00112233445566778899"
+            ),
             PerpsCancelOrderResult,
         )
         assert_type(
-            await session.cancel_orders(order_ids=[1, 2], retry=False),
+            await session.cancel_orders(
+                orders=[PerpsOrderTarget(1, 1), PerpsOrderTarget(1, 2)], retry=False
+            ),
             tuple[PerpsCancelOrderResult, ...],
         )
-        result = await session.cancel_order(order_id=1)
+        result = await session.cancel_order(instrument_id=1, order_id=1)
         if result.status == "err":
             assert_type(result, PerpsCancelOrderRejection)
             assert_type(result.error, PerpsCancelOrderErrorCode | str)
@@ -291,7 +297,7 @@ if TYPE_CHECKING:
         assert_type(portfolio.margin.available_order_margin, Decimal)
         assert_type(portfolio.fee_tier, int)
         for position in portfolio.positions:
-            assert_type(position.adl_index, Literal[0, 1, 2, 3])
+            assert_type(position.adl_index, Literal[0, 1, 2, 3] | None)
         async for event in session:
             if event.type == "portfolio":
                 assert_type(event.payload, PerpsPortfolio)
