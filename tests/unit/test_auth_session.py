@@ -3,18 +3,23 @@ import gc
 import threading
 import time
 from collections.abc import Callable
+from dataclasses import replace
 
 import pytest
 from _bearer import fake_access_token
 
 from polymarket import BearerCredentials
-from polymarket._internal.actions.identity import AccessTokenGrant, IssuedTokens
+from polymarket._internal.actions.identity import AccessTokenGrant, IssuedTokens, SessionIdentity
 from polymarket._internal.auth_session import AsyncAuthSession, SyncAuthSession
 from polymarket.errors import RequestRejectedError, TransportError, UnexpectedResponseError
 from polymarket.types import EvmAddress
 
 SIGNER = "0x19E7E376E7C213B7E7e7e46cc70A5dD086DAff2A"
 WALLET = "0x00000000000000000000000000000000000000aa"
+
+
+BOUND = SessionIdentity(EvmAddress(SIGNER), EvmAddress(WALLET), "DEPOSIT_WALLET", "trading-key")
+ORIGINAL = SessionIdentity(EvmAddress(SIGNER), EvmAddress(SIGNER), "EOA", "trading-key")
 
 
 class FakeClock:
@@ -55,9 +60,12 @@ def _credentials(clock: FakeClock, lifetime: int = 900) -> BearerCredentials:
     return BearerCredentials(access_token=_token(clock, lifetime), refresh_token="refresh")
 
 
-def _issued(clock: FakeClock, lifetime: int = 900, **claims: object) -> IssuedTokens:
+def _issued(
+    clock: FakeClock, lifetime: int = 900, identity: SessionIdentity = BOUND
+) -> IssuedTokens:
     return IssuedTokens(
-        access_token=_token(clock, lifetime, **claims),
+        access_token=_token(clock, lifetime),
+        identity=identity,
         refresh_token="refresh",
         expires_in=lifetime,
     )
@@ -69,6 +77,7 @@ def test_renewal_is_scheduled_from_the_server_lifetime_not_the_local_clock() -> 
     local = FakeClock(server.now + 600)
     timers = RecordedTimers()
     session = SyncAuthSession(
+        identity=BOUND,
         credentials=_credentials(server, lifetime=900),
         expires_in=900,
         refresh=lambda _: _issued(server),
@@ -86,6 +95,7 @@ def test_requests_use_the_current_token_until_renewal_is_due() -> None:
     clock = FakeClock()
     calls: list[BearerCredentials] = []
     session = SyncAuthSession(
+        identity=BOUND,
         credentials=_credentials(clock),
         expires_in=900,
         refresh=lambda current: calls.append(current) or _issued(clock),
@@ -117,6 +127,7 @@ def test_concurrent_callers_share_one_renewal() -> None:
         return _issued(clock)
 
     session = SyncAuthSession(
+        identity=BOUND,
         credentials=_credentials(clock),
         expires_in=900,
         refresh=refresh,
@@ -147,6 +158,7 @@ def test_transient_failures_keep_the_session_and_retry_later() -> None:
         raise RequestRejectedError("unavailable", status=503, retry_after=10)
 
     session = SyncAuthSession(
+        identity=BOUND,
         credentials=_credentials(clock),
         expires_in=900,
         refresh=refresh,
@@ -172,6 +184,7 @@ def test_rejected_refresh_token_ends_the_session() -> None:
         raise rejection
 
     session = SyncAuthSession(
+        identity=BOUND,
         credentials=_credentials(clock),
         expires_in=900,
         refresh=refresh,
@@ -189,12 +202,14 @@ def test_rejected_refresh_token_ends_the_session() -> None:
     assert changes == []
 
 
-def test_renewal_for_another_identity_ends_the_session() -> None:
+@pytest.mark.parametrize("renewed", [ORIGINAL, replace(BOUND, clob_api_key="another-trading-key")])
+def test_renewal_for_another_identity_ends_the_session(renewed: SessionIdentity) -> None:
     clock = FakeClock()
     session = SyncAuthSession(
+        identity=BOUND,
         credentials=_credentials(clock),
         expires_in=900,
-        refresh=lambda _: _issued(clock, client_id="other-application"),
+        refresh=lambda _: _issued(clock, identity=renewed),
         clock=clock,
         timer_factory=RecordedTimers(),
     )
@@ -218,6 +233,7 @@ def test_listener_failures_are_ignored_and_listeners_may_renew_again() -> None:
         raise OSError("disk full")
 
     session = SyncAuthSession(
+        identity=BOUND,
         credentials=_credentials(clock),
         expires_in=900,
         refresh=lambda _: _issued(clock),
@@ -239,6 +255,7 @@ def test_logout_renews_an_expired_token_only_to_revoke_it() -> None:
     revoked: list[str] = []
     renewal = _issued(clock)
     session = SyncAuthSession(
+        identity=BOUND,
         credentials=_credentials(clock),
         expires_in=900,
         refresh=lambda _: renewal,
@@ -267,6 +284,7 @@ def test_logout_replays_once_after_an_expired_token_rejection() -> None:
             raise RequestRejectedError("expired", status=401, code="expired_access_token")
 
     session = SyncAuthSession(
+        identity=BOUND,
         credentials=_credentials(clock),
         expires_in=900,
         refresh=lambda _: renewal,
@@ -295,7 +313,11 @@ def test_async_concurrent_callers_share_one_renewal_and_failures_reach_listeners
             return _issued(clock)
 
         session = AsyncAuthSession(
-            credentials=_credentials(clock), expires_in=900, refresh=refresh, clock=clock
+            identity=BOUND,
+            credentials=_credentials(clock),
+            expires_in=900,
+            refresh=refresh,
+            clock=clock,
         )
         session.on_failure(failures.append)
         results = await asyncio.gather(*(session.refresh() for _ in range(5)))
@@ -316,6 +338,7 @@ def test_a_dropped_session_stops_renewing() -> None:
     timers = RecordedTimers()
     renewals: list[BearerCredentials] = []
     session = SyncAuthSession(
+        identity=BOUND,
         credentials=_credentials(clock),
         expires_in=900,
         refresh=lambda current: renewals.append(current) or _issued(clock),
@@ -331,18 +354,23 @@ def test_a_dropped_session_stops_renewing() -> None:
     assert renewals == []
 
 
-def _unbound_token(clock: FakeClock, lifetime: int = 900) -> str:
-    return fake_access_token(sub=SIGNER, clob_api_key="trading-key", exp=int(clock.now) + lifetime)
+def _original_token(clock: FakeClock, lifetime: int = 900) -> str:
+    return fake_access_token(
+        sub=SIGNER, wallet=SIGNER, clob_api_key="trading-key", exp=int(clock.now) + lifetime
+    )
 
 
-def _unbound_issued(clock: FakeClock, refresh_token: str = "refresh") -> IssuedTokens:
+def _original_issued(clock: FakeClock, refresh_token: str = "refresh") -> IssuedTokens:
     return IssuedTokens(
-        access_token=_unbound_token(clock), refresh_token=refresh_token, expires_in=900
+        access_token=_original_token(clock),
+        refresh_token=refresh_token,
+        expires_in=900,
+        identity=ORIGINAL,
     )
 
 
 def _bound_grant(clock: FakeClock) -> AccessTokenGrant:
-    return AccessTokenGrant(access_token=_token(clock, 900), expires_in=900)
+    return AccessTokenGrant(identity=BOUND, access_token=_token(clock, 900), expires_in=900)
 
 
 def test_binding_a_wallet_waits_for_a_renewal_in_progress() -> None:
@@ -355,15 +383,16 @@ def test_binding_a_wallet_waits_for_a_renewal_in_progress() -> None:
         calls.append("refresh")
         started.set()
         release.wait(5)
-        # Issued before the binding, so the renewed token carries no wallet.
-        return _unbound_issued(clock)
+        # Renewal still belongs to the original wallet.
+        return _original_issued(clock)
 
     def upgrade(_: str) -> AccessTokenGrant:
         calls.append("upgrade")
         return _bound_grant(clock)
 
     session = SyncAuthSession(
-        credentials=BearerCredentials(access_token=_unbound_token(clock), refresh_token="refresh"),
+        identity=ORIGINAL,
+        credentials=BearerCredentials(access_token=_original_token(clock), refresh_token="refresh"),
         expires_in=900,
         refresh=refresh,
         clock=clock,
@@ -380,7 +409,7 @@ def test_binding_a_wallet_waits_for_a_renewal_in_progress() -> None:
     binding.join(5)
 
     assert calls == ["refresh", "upgrade"]
-    assert (session.claims.wallet or "").lower() == WALLET
+    assert (session.identity.wallet or "").lower() == WALLET
     assert session.ready() == session.credentials
 
 
@@ -388,9 +417,12 @@ def test_binding_reports_a_short_lived_bound_token_before_its_renewal() -> None:
     clock = FakeClock()
     timers = RecordedTimers()
     reports: list[tuple[str, int]] = []
-    renewed = IssuedTokens(access_token=_token(clock, 900), refresh_token="rotated", expires_in=900)
+    renewed = IssuedTokens(
+        identity=BOUND, access_token=_token(clock, 900), refresh_token="rotated", expires_in=900
+    )
     session = SyncAuthSession(
-        credentials=BearerCredentials(access_token=_unbound_token(clock), refresh_token="refresh"),
+        identity=ORIGINAL,
+        credentials=BearerCredentials(access_token=_original_token(clock), refresh_token="refresh"),
         expires_in=900,
         refresh=lambda _: renewed,
         on_credentials_changed=lambda credentials: reports.append(
@@ -399,7 +431,7 @@ def test_binding_reports_a_short_lived_bound_token_before_its_renewal() -> None:
         clock=clock,
         timer_factory=timers,
     )
-    grant = AccessTokenGrant(access_token=_token(clock, 10), expires_in=10)
+    grant = AccessTokenGrant(identity=BOUND, access_token=_token(clock, 10), expires_in=10)
 
     session.bind_wallet(EvmAddress(WALLET), lambda _: grant)
     timers.callbacks[-1]()
@@ -423,7 +455,8 @@ def test_binding_keeps_the_retry_delay_of_a_renewal_during_its_report() -> None:
         session.refresh()
 
     session = SyncAuthSession(
-        credentials=BearerCredentials(access_token=_unbound_token(clock), refresh_token="refresh"),
+        identity=ORIGINAL,
+        credentials=BearerCredentials(access_token=_original_token(clock), refresh_token="refresh"),
         expires_in=900,
         refresh=refresh,
         on_credentials_changed=listener,
@@ -450,6 +483,7 @@ def test_logout_waits_for_a_renewal_in_progress() -> None:
         return renewed
 
     session = SyncAuthSession(
+        identity=BOUND,
         credentials=_credentials(clock),
         expires_in=900,
         refresh=refresh,
@@ -483,7 +517,7 @@ def test_async_binding_and_logout_wait_for_a_renewal_in_progress() -> None:
             bound = "upgrade" in calls
             calls.append("refresh")
             await release.wait()
-            return _issued(clock) if bound else _unbound_issued(clock)
+            return _issued(clock) if bound else _original_issued(clock)
 
         async def upgrade(_: str) -> AccessTokenGrant:
             calls.append("upgrade")
@@ -493,8 +527,9 @@ def test_async_binding_and_logout_wait_for_a_renewal_in_progress() -> None:
             revoked.append(access_token)
 
         session = AsyncAuthSession(
+            identity=ORIGINAL,
             credentials=BearerCredentials(
-                access_token=_unbound_token(clock), refresh_token="refresh"
+                access_token=_original_token(clock), refresh_token="refresh"
             ),
             expires_in=900,
             refresh=refresh,
@@ -509,7 +544,7 @@ def test_async_binding_and_logout_wait_for_a_renewal_in_progress() -> None:
         await binding
 
         assert calls == ["refresh", "upgrade"]
-        assert (session.claims.wallet or "").lower() == WALLET
+        assert (session.identity.wallet or "").lower() == WALLET
         assert session.failure is None
 
         release.clear()

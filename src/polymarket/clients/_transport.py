@@ -199,7 +199,12 @@ class SyncTransport:
             expired_token = _expired_access_token(response, path=path, headers=attempt_headers)
             if replayed or self._recover_expired_token is None or expired_token is None:
                 break
-            self._recover_expired_token(expired_token)
+            try:
+                self._recover_expired_token(expired_token)
+            except RequestRejectedError as error:
+                if is_invalid_refresh_token(error):
+                    break
+                raise
             replayed = True
 
         _raise_for_response_status(response, path=path, secrets=secrets)
@@ -356,7 +361,12 @@ class AsyncTransport:
             expired_token = _expired_access_token(response, path=path, headers=attempt_headers)
             if replayed or self._recover_expired_token is None or expired_token is None:
                 break
-            await self._recover_expired_token(expired_token)
+            try:
+                await self._recover_expired_token(expired_token)
+            except RequestRejectedError as error:
+                if is_invalid_refresh_token(error):
+                    break
+                raise
             replayed = True
 
         _raise_for_response_status(response, path=path, secrets=secrets)
@@ -522,6 +532,10 @@ def _transport_error(
     transport_error = TransportError(message)
     transport_error.__cause__ = error
     return transport_error
+
+
+def is_invalid_refresh_token(error: RequestRejectedError) -> bool:
+    return error.status == 401 and error.code == "invalid_refresh_token"
 
 
 def _expired_access_token(

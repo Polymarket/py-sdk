@@ -7,7 +7,7 @@ import pytest
 from _bearer import fake_access_token
 
 from polymarket import BearerCredentials
-from polymarket._internal.actions.identity import AccessTokenGrant, IssuedTokens
+from polymarket._internal.actions.identity import AccessTokenGrant, IssuedTokens, SessionIdentity
 from polymarket._internal.auth_session import AsyncAuthSession
 from polymarket._internal.streams.authentication import SocketAuthentication
 from polymarket.errors import RateLimitError, RequestRejectedError, TransportError
@@ -30,7 +30,10 @@ def _prepare_with_failing_renewal(error: Exception) -> BaseException | None:
         expired = fake_access_token(sub=SIGNER, exp=int(time.time()) - 60)
         session = AsyncAuthSession(
             credentials=BearerCredentials(access_token=expired, refresh_token="refresh"),
-            expires_in=None,
+            identity=SessionIdentity(
+                EvmAddress(SIGNER), EvmAddress(WALLET), "DEPOSIT_WALLET", None
+            ),
+            expires_in=-60,
             refresh=refresh,
         )
         authentication = SocketAuthentication(
@@ -77,11 +80,20 @@ def test_a_connection_keeps_its_wallet_when_the_session_binds_another() -> None:
         sent.append(access_token)
 
     async def bind(_: str) -> AccessTokenGrant:
-        return AccessTokenGrant(access_token=rebound, expires_in=900)
+        return AccessTokenGrant(
+            access_token=rebound,
+            expires_in=900,
+            identity=SessionIdentity(
+                EvmAddress(SIGNER), EvmAddress(OTHER_WALLET), "DEPOSIT_WALLET", None
+            ),
+        )
 
     async def run() -> None:
         session = AsyncAuthSession(
             credentials=BearerCredentials(access_token=opened, refresh_token="refresh"),
+            identity=SessionIdentity(
+                EvmAddress(SIGNER), EvmAddress(WALLET), "DEPOSIT_WALLET", None
+            ),
             expires_in=900,
             refresh=refresh,
         )

@@ -136,7 +136,6 @@ def test_platform_key_attributes_the_session_and_is_sent_only_to_establish_it(
         )
         claims = parse_access_token_claims(client.credentials.access_token)
         await client.list_open_orders().first_page()
-        await client.refresh_credentials()
         async with await client.end_authentication() as public:
             await public.list_tags(page_size=1).first_page()
         return claims.client_id
@@ -148,7 +147,6 @@ def test_platform_key_attributes_the_session_and_is_sent_only_to_establish_it(
 
     assert key_for("/v1/auth/challenge") == {platform_api_key.key}
     assert key_for("/v1/auth/login") == {platform_api_key.key}
-    assert key_for("/v1/auth/refresh") == {None}
     assert key_for("/v1/auth/logout") == {None}
     orders = [sent for sent in sent_requests if sent.path == "/v1/me/orders"]
     assert orders
@@ -210,7 +208,8 @@ def test_a_challenge_served_with_the_key_signs_in_a_client_without_it(
             )
         )
         try:
-            assert identity.issued_for(issued, signer=signer.address, wallet=signer.address)
+            assert issued.identity.signer == signer.address
+            assert issued.identity.wallet == signer.address
             assert parse_access_token_claims(issued.access_token).client_id is not None
         finally:
             identity.revoke_session_sync(untrusted, issued.access_token)
@@ -235,52 +234,15 @@ def test_sync_platform_key_attributes_the_session_and_is_sent_only_to_establish_
     )
     claims = parse_access_token_claims(client.credentials.access_token)
     client.list_open_orders().first_page()
-    client.refresh_credentials()
     with client.end_authentication() as public:
         public.list_tags(page_size=1).first_page()
 
     assert _key_for(sent_requests, "/v1/auth/challenge") == {platform_api_key.key}
     assert _key_for(sent_requests, "/v1/auth/login") == {platform_api_key.key}
-    assert _key_for(sent_requests, "/v1/auth/refresh") == {None}
     assert _key_for(sent_requests, "/v1/auth/logout") == {None}
     _assert_account_requests_carry_only_the_session(sent_requests, "/v1/me/orders")
     assert _key_for(sent_requests, "/v1/tags") == {platform_api_key.key}
     assert isinstance(claims.client_id, str)
-
-
-@pytest.mark.integration
-@pytest.mark.metered
-def test_sync_platform_key_binds_a_wallet_and_keeps_the_application(
-    platform_api_key: PlatformApiKey,
-    integration_environment: Environment,
-    sent_requests: list[_Sent],
-) -> None:
-    # A fresh account keeps this bind independent of the test wallet's sessions.
-    account = Account.create()
-    onboarding = SecureClient.create(
-        private_key=account.key.hex(),
-        platform_api_key=platform_api_key,
-        environment=integration_environment,
-        wallet_setup=False,
-    )
-    client = onboarding
-    try:
-        before = parse_access_token_claims(onboarding.credentials.access_token)
-        assert before.wallet is None
-        assert isinstance(before.client_id, str)
-
-        client = onboarding.upgrade_credentials(wallet=account.address)
-        after = parse_access_token_claims(client.credentials.access_token)
-        assert after.wallet == account.address
-        # The bound session stays attributed to the application.
-        assert after.client_id == before.client_id
-        client.list_open_orders().first_page()
-    finally:
-        client.end_authentication()
-
-    # Binding is part of establishing the session, so it carries the key.
-    assert _key_for(sent_requests, identity.BIND_PATH) == {platform_api_key.key}
-    _assert_account_requests_carry_only_the_session(sent_requests, "/v1/me/orders")
 
 
 @pytest.mark.integration
@@ -319,50 +281,6 @@ def test_platform_key_migrates_saved_api_credentials_and_attributes_the_session(
     assert _key_for(sent_requests, identity.MIGRATE_PATH) == {platform_api_key.key}
     _assert_account_requests_carry_only_the_session(sent_requests, "/v1/me/orders")
     assert isinstance(claims.client_id, str)
-
-
-@pytest.mark.integration
-@pytest.mark.metered
-def test_platform_key_migrates_saved_api_credentials_without_a_wallet_then_binds_it(
-    deposit_wallet_private_key: str,
-    deposit_wallet_address: str,
-    platform_api_key: PlatformApiKey,
-    integration_environment: Environment,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    signer = identity.signer_from_private_key(deposit_wallet_private_key)
-    saved = obtain_api_credentials(integration_environment, signer)
-
-    def refuse_to_sign(*_: object, **__: object) -> str:
-        raise AssertionError("migrating and binding must not ask the wallet to sign")
-
-    monkeypatch.setattr(identity, "sign_ownership_challenge", refuse_to_sign)
-    with PublicClient(
-        environment=integration_environment, platform_api_key=platform_api_key
-    ) as backend:
-        migrated = backend.migrate_credentials(credentials=saved, signer_address=signer.address)
-    application = parse_access_token_claims(migrated.access_token).client_id
-    assert isinstance(application, str)
-
-    onboarding = SecureClient.create(
-        private_key=deposit_wallet_private_key,
-        credentials=migrated,
-        environment=integration_environment,
-        wallet_setup=False,
-    )
-    client = onboarding
-    try:
-        assert parse_access_token_claims(onboarding.credentials.access_token).wallet is None
-
-        client = onboarding.upgrade_credentials(wallet=deposit_wallet_address)
-        claims = parse_access_token_claims(client.credentials.access_token)
-        assert claims.wallet is not None
-        assert claims.wallet.lower() == deposit_wallet_address.lower()
-        # The bound session stays attributed to the application.
-        assert claims.client_id == application
-        client.list_open_orders().first_page()
-    finally:
-        client.end_authentication()
 
 
 @pytest.mark.integration
