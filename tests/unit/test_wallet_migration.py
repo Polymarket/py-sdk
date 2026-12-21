@@ -28,7 +28,7 @@ from polymarket._internal.wallet import (
     derive_safe_wallet_address,
 )
 from polymarket.environments import PRODUCTION, Environment
-from polymarket.errors import TimeoutError, UnexpectedResponseError
+from polymarket.errors import TimeoutError, TransportError, UnexpectedResponseError
 from polymarket.models.wallet_migration import (
     WalletLeftovers,
     WalletMigration,
@@ -394,6 +394,35 @@ def test_failure_to_create_the_migrated_client_disables_the_original(
                 with pytest.raises(RuntimeError, match="failed after the bind"):
                     _ = client.wallet
     assert binds.call_count == 1
+
+
+def test_cancellation_during_handover_closes_the_migrated_session(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def run() -> None:
+        async with await _async_client(_saved(SAFE_WALLET)) as client:
+            session = client._ctx.session
+            close_resources = client._close_resources
+
+            async def cancel_during_cleanup() -> None:
+                await close_resources()
+                raise asyncio.CancelledError
+
+            monkeypatch.setattr(client, "_close_resources", cancel_during_cleanup)
+            with pytest.raises(asyncio.CancelledError):
+                await client.migrate_wallet()
+
+        with pytest.raises(TransportError, match="session is closed"):
+            session.assert_active()
+
+    with respx.mock(assert_all_called=True) as router:
+        router.post(f"{AUTH}/v1/wallets/migration/start").respond(
+            200, json=_step("COMPLETED", "none")
+        )
+        router.post(f"{AUTH}{BIND_PATH}").mock(
+            return_value=_bound_deposit_wallet(_token(DEPOSIT_WALLET))
+        )
+        asyncio.run(run())
 
 
 def test_a_migration_that_is_not_required_binds_the_current_deposit_wallet() -> None:

@@ -3713,8 +3713,15 @@ class AsyncSecureClient:
             self._ended = True
             self._handed_over = True
             # Closing local resources is best effort, because the session has moved.
-            with contextlib.suppress(Exception):
+            try:
                 await self._close_resources()
+            except asyncio.CancelledError:
+                # The caller will never receive the client that now owns the session.
+                with contextlib.suppress(Exception):
+                    await upgraded.close()
+                raise
+            except Exception:
+                pass
             return upgraded
         except BaseException:
             # A bind that the session adopted leaves this client on another wallet.
