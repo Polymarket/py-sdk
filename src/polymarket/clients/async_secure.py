@@ -1,6 +1,7 @@
 import asyncio
 import contextlib
 import logging
+import time
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from datetime import datetime
 from decimal import Decimal
@@ -799,9 +800,9 @@ class AsyncSecureClient:
         if _create_token is not _CREATE_TOKEN:
             raise RuntimeError("Use AsyncSecureClient.create(...) to create a secure client")
         self._ended = False
-        # Set once upgrade_credentials hands the session to another client.
+        # Set once wallet migration hands the session to another client.
         self._handed_over = False
-        # Set when upgrade_credentials fails after the session bound another wallet.
+        # Set when wallet migration fails after the session bound another wallet.
         self._handover_failed = False
         self._handing_over = False
         self._ctx_inner = ctx
@@ -823,13 +824,13 @@ class AsyncSecureClient:
     def _ctx(self) -> AsyncSecureClientContext:
         if self._handover_failed:
             raise RuntimeError(
-                "AsyncSecureClient closed its session because upgrade_credentials failed after "
+                "AsyncSecureClient closed its session because wallet migration failed after "
                 "the bind; create a new AsyncSecureClient."
             )
         if self._handed_over:
             raise RuntimeError(
                 "AsyncSecureClient handed its session to the client returned by "
-                "upgrade_credentials; use that client."
+                "wallet migration; use that client."
             )
         if self._ended:
             raise RuntimeError(
@@ -856,7 +857,6 @@ class AsyncSecureClient:
         on_credentials_changed: AsyncCredentialsChanged | None = None,
         logger: logging.Logger | None = None,
         on_rate_limit_update: RateLimitUpdateListener | None = None,
-        wallet_setup: bool = True,
     ) -> Self:
         """Create an authenticated async client.
 
@@ -889,17 +889,6 @@ class AsyncSecureClient:
             on_rate_limit_update: Listener invoked whenever a response reports
                 per-signer rate-limit state, as order and cancellation responses
                 do. Errors raised by the listener are ignored.
-            wallet_setup: Whether creation completes wallet setup: finding the
-                default wallet, binding a session that has no wallet, and deploying
-                the default Deposit Wallet. Pass ``False`` to use the session as it
-                is, for example while your application runs its own onboarding. A
-                new sign-in or credential exchange then includes ``wallet`` only
-                when you pass it. For a session without a wallet, :attr:`wallet` is
-                the ``wallet`` you pass, or the signer's current Deposit Wallet
-                address, which may not be deployed yet. Once onboarding completes,
-                create a client from the saved credentials with wallet setup
-                enabled to bind the wallet.
-                Experimental: may change in breaking ways, including patch releases.
 
         Raises:
             UserInputError: If key material, wallet, nonce, or credentials are invalid, or
@@ -923,7 +912,6 @@ class AsyncSecureClient:
             validate_credentials=True,
             logger=logger,
             on_rate_limit_update=on_rate_limit_update,
-            wallet_setup=wallet_setup,
         )
 
     @classmethod
@@ -941,7 +929,6 @@ class AsyncSecureClient:
         validate_credentials: bool = True,
         logger: logging.Logger | None = None,
         on_rate_limit_update: RateLimitUpdateListener | None = None,
-        wallet_setup: bool = True,
     ) -> Self:
         # Without validation, saved session credentials are trusted as given and
         # no authentication or wallet request is made.
@@ -958,7 +945,7 @@ class AsyncSecureClient:
             None
             if on_credentials_changed is None
             else BackgroundCredentialsListener(on_credentials_changed, logger=logger),
-            publish=restored,
+            defer=not restored,
             logger=logger,
         )
 
@@ -969,16 +956,21 @@ class AsyncSecureClient:
             if platform_api_key is None
             else _identity_actions.make_platform_header_resolver(platform_api_key),
         )
-        issued: _identity_actions.IssuedTokens | None = None
-        requested_wallet: str | None = None
-        bind_wallet = False
+        session_credentials: BearerCredentials | None = None
+        client: Self | None = None
         try:
             if isinstance(credentials, BearerCredentials):
-                claims = _identity_actions.parse_access_token_claims(credentials.access_token)
-                if claims.sub.lower() != signer.address.lower():
-                    raise UserInputError("The saved credentials belong to a different signer.")
-                if claims.wallet is None and wallet_setup:
-                    resolved_wallet = _identity_actions.checksum_wallet(
+                if validate_credentials:
+                    session_credentials, metadata = await _identity_actions.restore_session(
+                        auth,
+                        credentials,
+                        signer=signer.address,
+                        wallet=wallet,
+                        on_credentials_changed=notifier,
+                    )
+                else:
+                    claims = _identity_actions.parse_access_token_claims(credentials.access_token)
+                    resolved_wallet = claims.wallet or _identity_actions.checksum_wallet(
                         await _resolve_requested_wallet(
                             signer=signer,
                             wallet=wallet,
@@ -988,62 +980,38 @@ class AsyncSecureClient:
                             logger=logger,
                         )
                     )
-                    bind_wallet = True
-                elif claims.wallet is None:
-                    resolved_wallet = _identity_actions.checksum_wallet(
-                        wallet
-                        if wallet is not None
-                        else derive_beacon_deposit_wallet_address(
-                            signer.address, config.wallet_derivation
-                        )
+                    local = classify_account(
+                        signer=signer.address,
+                        wallet=resolved_wallet,
+                        config=config.wallet_derivation,
                     )
-                else:
-                    if wallet is not None and wallet.lower() != claims.wallet.lower():
-                        raise UserInputError(
-                            f"The saved credentials are bound to wallet {claims.wallet}. "
-                            "Omit wallet or pass that wallet."
-                        )
-                    resolved_wallet = claims.wallet
-                account = classify_account(
-                    signer=signer.address, wallet=resolved_wallet, config=config.wallet_derivation
+                    metadata = _identity_actions.SessionMetadata(
+                        _identity_actions.SessionIdentity(
+                            claims.sub, resolved_wallet, local.wallet_type, claims.clob_api_key
+                        ),
+                        claims.exp - int(time.time()),
+                    )
+                    session_credentials = credentials
+                resolved_wallet = _identity_actions.require_bound_wallet(
+                    metadata.identity, signer=signer.address, wallet=wallet
                 )
-                session_credentials = credentials
             else:
-                # Without wallet setup, a new session carries only a wallet the caller names.
-                if wallet_setup:
-                    requested_wallet = _identity_actions.checksum_wallet(
-                        await _resolve_requested_wallet(
-                            signer=signer,
-                            wallet=wallet,
-                            config=config,
-                            api_key=api_key,
-                            platform_api_key=platform_api_key,
-                            logger=logger,
-                        )
+                resolved_wallet = _identity_actions.checksum_wallet(
+                    await _resolve_requested_wallet(
+                        signer=signer,
+                        wallet=wallet,
+                        config=config,
+                        api_key=api_key,
+                        platform_api_key=platform_api_key,
+                        logger=logger,
                     )
-                else:
-                    requested_wallet = (
-                        None if wallet is None else _identity_actions.checksum_wallet(wallet)
-                    )
-                resolved_wallet = (
-                    requested_wallet
-                    if requested_wallet is not None
-                    else _identity_actions.checksum_wallet(
-                        derive_beacon_deposit_wallet_address(
-                            signer.address, config.wallet_derivation
-                        )
-                    )
-                )
-                # Validate the wallet identity before authentication has side effects.
-                account = classify_account(
-                    signer=signer.address, wallet=resolved_wallet, config=config.wallet_derivation
                 )
                 if credentials is None:
                     issued = await _identity_actions.issue_login_session(
                         auth,
                         signer=signer,
                         chain_id=config.chain_id,
-                        wallet=requested_wallet,
+                        wallet=resolved_wallet,
                         nonce=nonce,
                     )
                 else:
@@ -1051,32 +1019,23 @@ class AsyncSecureClient:
                         auth,
                         credentials=credentials,
                         signer=signer.address,
-                        wallet=requested_wallet,
+                        wallet=resolved_wallet,
                     )
                 session_credentials = issued.credentials
-                # A session issued without a requested wallet may still carry one.
-                issued_wallet = (
-                    _identity_actions.issued_wallet(issued) if requested_wallet is None else None
-                )
-                if issued_wallet is not None:
-                    resolved_wallet = _identity_actions.checksum_wallet(issued_wallet)
-                    account = classify_account(
-                        signer=signer.address,
-                        wallet=resolved_wallet,
-                        config=config.wallet_derivation,
+                metadata = _identity_actions.SessionMetadata(issued.identity, issued.expires_in)
+                if (
+                    issued.identity.signer.lower() != signer.address.lower()
+                    or issued.identity.wallet != resolved_wallet
+                ):
+                    raise UnexpectedResponseError(
+                        "The issued session does not match the requested signer and wallet."
                     )
-        except BaseException:
-            await auth.close()
-            raise
-
-        client: Self | None = None
-        try:
-            if issued is not None and not _identity_actions.issued_for(
-                issued, signer=signer.address, wallet=requested_wallet
-            ):
-                raise UnexpectedResponseError(
-                    "The issued session does not match the requested signer and wallet."
-                )
+            account = classify_account(
+                signer=signer.address,
+                wallet=resolved_wallet,
+                config=config.wallet_derivation,
+                stated_wallet_type=metadata.identity.wallet_type,
+            )
             client = cls._construct_for_wallet(
                 signer=signer,
                 wallet=resolved_wallet,
@@ -1087,7 +1046,8 @@ class AsyncSecureClient:
                 auth=auth,
                 session=AsyncAuthSession(
                     credentials=session_credentials,
-                    expires_in=None if issued is None else issued.expires_in,
+                    expires_in=metadata.expires_in,
+                    identity=metadata.identity,
                     refresh=partial(_identity_actions.refresh_session, auth),
                     on_credentials_changed=notifier,
                     logger=logger,
@@ -1100,18 +1060,8 @@ class AsyncSecureClient:
             if not validate_credentials:
                 return client
             session = client._ctx.session
-            if restored:
-                await session.refresh()
-            else:
-                await session.ready()
-            if bind_wallet:
-                await session.bind_wallet(
-                    resolved_wallet,
-                    partial(_upgrade_session, auth, wallet=resolved_wallet),
-                )
             session.start()
-            if wallet_setup:
-                await client._ensure_wallet_ready()
+            await client._ensure_wallet_ready()
         except BaseException:
             await _discard_failed_creation(
                 client, auth=auth, credentials=session_credentials, restored=restored
@@ -1200,112 +1150,6 @@ class AsyncSecureClient:
         with :meth:`create` without a new wallet signature.
         """
         return self._ctx.session.credentials
-
-    async def refresh_credentials(self) -> BearerCredentials:
-        """Renew the session now and return the renewed credentials.
-
-        Experimental: may change in breaking ways, including patch releases.
-
-        The client renews its session before the access token expires, so most
-        applications never call this. A call made while a renewal is in progress
-        joins it instead of starting another. ``on_credentials_changed`` receives
-        the renewed pair. A failure that ends the session also fails every later
-        authenticated request and ends authenticated subscriptions.
-
-        Raises:
-            RequestRejectedError: If the session is rejected.
-            RateLimitError: If renewal is rate-limited.
-            TransportError: If a network request fails or the session is closed.
-            UnexpectedResponseError: If the renewal response is invalid.
-        """
-        return await self._ctx.session.refresh()
-
-    async def upgrade_credentials(self, *, wallet: str) -> Self:
-        """Bind a wallet to the session and return a client for it.
-
-        Experimental: may change in breaking ways, including patch releases.
-
-        Use this after creating the client with ``wallet_setup=False`` and
-        completing your own onboarding, such as deploying the Deposit Wallet.
-        Binding needs no new signature and keeps the refresh token.
-        ``on_credentials_changed`` receives the new access token and keeps
-        receiving renewals. The returned client takes over the session, and this
-        client is closed without ending it, so use the returned client from now
-        on. A session already bound to ``wallet`` is handed over without a
-        request. A session bound to another wallet binds ``wallet`` in its
-        place. If binding fails, this client stays usable. If binding succeeds
-        and the handover then fails, this client closes, so create a new client.
-        Finish the requests of this client before the call, and send none until
-        it returns: a request during the call can receive the access token of
-        the new wallet.
-
-        Example::
-
-            upgraded = await client.upgrade_credentials(wallet=wallet)
-            save_credentials(upgraded.credentials)
-
-        Raises:
-            UserInputError: If the wallet is invalid.
-            RequestRejectedError: If binding is rejected.
-            RateLimitError: If binding is rate-limited.
-            TransportError: If a network request fails or the session is closed.
-            UnexpectedResponseError: If the binding response is invalid.
-            RuntimeError: If another ``upgrade_credentials`` call on this client
-                is running.
-        """
-        binding_wallet: str | None = None
-        # Overlapping handovers would give two clients one session, maybe for two wallets.
-        if self._handing_over:
-            raise RuntimeError("upgrade_credentials is already running on this client.")
-        self._handing_over = True
-        try:
-            ctx = self._ctx
-            requested = _identity_actions.checksum_wallet(wallet)
-            # Validate the wallet identity before the session changes.
-            account = classify_account(
-                signer=ctx.signer.address,
-                wallet=requested,
-                config=ctx.environment_config.wallet_derivation,
-            )
-            bound = ctx.session.claims.wallet
-            if bound is None or bound.lower() != requested.lower():
-                binding_wallet = requested
-                await ctx.session.bind_wallet(
-                    requested, partial(_upgrade_session, ctx.auth, wallet=requested)
-                )
-            upgraded = type(self)._construct_for_wallet(
-                signer=ctx.signer,
-                wallet=requested,
-                wallet_type=account.wallet_type,
-                signer_type=account.signer_type,
-                environment=ctx.environment,
-                config=ctx.environment_config,
-                auth=ctx.auth,
-                session=ctx.session,
-                api_key=ctx.api_key,
-                platform_api_key=ctx.platform_api_key,
-                logger=self._logger,
-                on_rate_limit_update=self._on_rate_limit_update,
-            )
-            # The upgraded client owns the session and the authentication transport.
-            self._ended = True
-            self._handed_over = True
-            # Closing local resources is best effort, because the session has moved.
-            with contextlib.suppress(Exception):
-                await self._close_resources()
-            return upgraded
-        except BaseException:
-            # A bind that the session adopted leaves this client on another wallet.
-            if binding_wallet is not None and not self._handed_over:
-                credentials = self._ctx_inner.session.credentials
-                claims = _identity_actions.parse_access_token_claims(credentials.access_token)
-                if claims.wallet is not None and claims.wallet.lower() == binding_wallet.lower():
-                    self._handover_failed = True
-                    with contextlib.suppress(BaseException):
-                        await self.close()
-            raise
-        finally:
-            self._handing_over = False
 
     async def authorize_session_key(
         self,
@@ -3980,9 +3824,8 @@ class AsyncSecureClient:
 
         The migration signs each step that needs a signature, such as a Safe
         deployment and the transfer of funds, waits while the transactions
-        confirm, and binds the Deposit Wallet to the session with
-        :meth:`upgrade_credentials`. A restart after a conflict can ask for
-        another signature. The returned client takes over the session, so use
+        confirm, and binds the Deposit Wallet to the session. A restart after
+        a conflict can ask for another signature. The returned client takes over the session, so use
         it from now on. The migration continues one that an earlier call
         started. A failed migration raises :class:`TransactionFailedError`, and
         a new call starts it again. If the bind fails after the migration
@@ -4015,7 +3858,74 @@ class AsyncSecureClient:
             flow="wallet migration",
         )
         wallet = _wallet_migration_actions.deposit_wallet_to_bind(self._ctx, step)
-        return await self.upgrade_credentials(wallet=wallet)
+        return await self._bind_migrated_wallet(wallet=wallet)
+
+    async def _bind_migrated_wallet(self, *, wallet: str) -> Self:
+        """Transfer the active session to the wallet returned by the migration."""
+        binding_wallet: str | None = None
+        # Overlapping handovers would give two clients one session, maybe for two wallets.
+        if self._handing_over:
+            raise RuntimeError("Wallet migration is already binding a wallet on this client.")
+        self._handing_over = True
+        try:
+            ctx = self._ctx
+            requested = _identity_actions.checksum_wallet(wallet)
+            bound = ctx.session.identity.wallet
+            if bound is None or bound.lower() != requested.lower():
+                binding_wallet = requested
+                await ctx.session.bind_wallet(
+                    requested,
+                    lambda token: _identity_actions.bind_session(
+                        ctx.auth, access_token=token, wallet=requested
+                    ),
+                )
+            account = classify_account(
+                signer=ctx.signer.address,
+                wallet=requested,
+                config=ctx.environment_config.wallet_derivation,
+                stated_wallet_type=ctx.session.identity.wallet_type,
+            )
+            upgraded = type(self)._construct_for_wallet(
+                signer=ctx.signer,
+                wallet=requested,
+                wallet_type=account.wallet_type,
+                signer_type=account.signer_type,
+                environment=ctx.environment,
+                config=ctx.environment_config,
+                auth=ctx.auth,
+                session=ctx.session,
+                api_key=ctx.api_key,
+                platform_api_key=ctx.platform_api_key,
+                logger=self._logger,
+                on_rate_limit_update=self._on_rate_limit_update,
+            )
+            # The upgraded client owns the session and the authentication transport.
+            self._ended = True
+            self._handed_over = True
+            # Closing local resources is best effort, because the session has moved.
+            try:
+                await self._close_resources()
+            except asyncio.CancelledError:
+                # The caller will never receive the client that now owns the session.
+                with contextlib.suppress(Exception):
+                    await upgraded.close()
+                raise
+            except Exception:
+                pass
+            return upgraded
+        except BaseException:
+            # A bind that the session adopted leaves this client on another wallet.
+            if (
+                binding_wallet is not None
+                and not self._handed_over
+                and self._ctx_inner.session.identity.wallet == binding_wallet
+            ):
+                self._handover_failed = True
+                with contextlib.suppress(BaseException):
+                    await self.close()
+            raise
+        finally:
+            self._handing_over = False
 
     async def cancel_wallet_migration(self) -> WalletMigration:
         """Cancel the wallet migration of the authenticated account.
@@ -4251,7 +4161,8 @@ class AsyncSecureClient:
     async def post_order(self, signed_order: SignedOrder) -> OrderResponse:
         """Post a signed order for the authenticated account."""
         path, payload = _post_actions.build_post_order_request(
-            signed_order, owner_api_key=_identity_actions.trading_identity(self._ctx.session.claims)
+            signed_order,
+            owner_api_key=_identity_actions.trading_identity(self._ctx.session.identity),
         )
         return _post_actions.parse_order_response(
             await self._ctx.predictions.post_json(path, json=payload)
@@ -4261,7 +4172,7 @@ class AsyncSecureClient:
         """Post multiple signed orders for the authenticated account."""
         path, payload = _post_actions.build_post_orders_request(
             signed_orders,
-            owner_api_key=_identity_actions.trading_identity(self._ctx.session.claims),
+            owner_api_key=_identity_actions.trading_identity(self._ctx.session.identity),
         )
         return _post_actions.parse_order_responses(
             await self._ctx.predictions.post_json(path, json=payload)
@@ -4825,17 +4736,11 @@ async def _close_all(*resources: AsyncCloseable | None) -> None:
         raise first_error
 
 
-async def _upgrade_session(
-    auth: AsyncTransport, access_token: str, *, wallet: str
-) -> _identity_actions.AccessTokenGrant:
-    return await _identity_actions.upgrade_session(auth, access_token=access_token, wallet=wallet)
-
-
 async def _discard_failed_creation(
     client: AsyncSecureClient | None,
     *,
     auth: AsyncTransport,
-    credentials: BearerCredentials,
+    credentials: BearerCredentials | None,
     restored: bool,
 ) -> None:
     """Release a client whose creation failed. Cleanup failures keep the original error.
@@ -4847,7 +4752,7 @@ async def _discard_failed_creation(
         with contextlib.suppress(Exception):
             await client._end_session()  # pyright: ignore[reportPrivateUsage]
         return
-    if client is None and not restored:
+    if client is None and not restored and credentials is not None:
         with contextlib.suppress(Exception):
             await _identity_actions.revoke_session(auth, credentials.access_token)
     with contextlib.suppress(Exception):

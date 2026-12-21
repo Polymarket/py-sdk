@@ -23,10 +23,11 @@ from polymarket import (
 def test_sync_heartbeats_chain_and_recover_from_a_stale_id(
     integration_environment: Environment,
 ) -> None:
+    account = Account.create()
     client = SecureClient.create(
-        private_key=Account.create().key.hex(),
+        private_key=account.key.hex(),
+        wallet=account.address,
         environment=integration_environment,
-        wallet_setup=False,
     )
     try:
         first = client.send_order_heartbeat()
@@ -49,10 +50,11 @@ def test_heartbeats_chain_and_recover_from_a_stale_id(
     integration_environment: Environment,
 ) -> None:
     async def run() -> None:
+        account = Account.create()
         client = await AsyncSecureClient.create(
-            private_key=Account.create().key.hex(),
+            private_key=account.key.hex(),
+            wallet=account.address,
             environment=integration_environment,
-            wallet_setup=False,
         )
         try:
             first = await client.send_order_heartbeat()
