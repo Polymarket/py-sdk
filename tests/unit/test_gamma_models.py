@@ -13,6 +13,8 @@ from polymarket.models.gamma import (
     Event,
     EventPartner,
     Market,
+    MarketInstrument,
+    MarketInstrumentKind,
     MarketResolutionStatus,
     ProtocolVersion,
     PublicProfile,
@@ -364,6 +366,32 @@ def test_event_parses_protocol_version_shared_by_its_markets() -> None:
     event = Event.parse_response(_minimal_event_payload(version="v2"))
 
     assert event.version is ProtocolVersion.V2
+
+
+def test_event_identifies_directional_module_and_market_instruments() -> None:
+    event = Event.parse_response(
+        _minimal_event_payload(
+            moduleType="directional",
+            markets=[
+                _minimal_market_payload(instrumentKind="threshold", instrumentIndex=1),
+                _minimal_market_payload(instrumentKind="void"),
+            ],
+        )
+    )
+
+    assert event.module_type == "directional"
+    assert [market.instrument for market in event.markets] == [
+        MarketInstrument(kind=MarketInstrumentKind.THRESHOLD, index=1),
+        None,
+    ]
+
+
+def test_market_parses_instrument() -> None:
+    market = Market.parse_response(
+        _minimal_market_payload(instrumentKind="bucket", instrumentIndex=2)
+    )
+
+    assert market.instrument == MarketInstrument(kind=MarketInstrumentKind.BUCKET, index=2)
 
 
 def test_event_accepts_null_protocol_version() -> None:

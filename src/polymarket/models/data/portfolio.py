@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from datetime import date, datetime
 from decimal import Decimal
+from typing import Annotated, Literal, TypeAlias
 
 from pydantic import Field, computed_field, field_validator
 
@@ -21,6 +22,8 @@ from polymarket.models.data.common import (
     optional_outcome_index,
     optional_text,
 )
+from polymarket.models.data.tokens import TokenModule
+from polymarket.models.gamma.market import MarketInstrumentKind
 from polymarket.models.types import (
     ClobAssetId,
     ComboConditionId,
@@ -32,6 +35,54 @@ from polymarket.models.types import (
     validate_condition_id_response,
 )
 from polymarket.types import EvmAddress
+
+
+class PositionInstrument(BaseModel):
+    """A directional instrument within its event."""
+
+    kind: MarketInstrumentKind
+    index: int = Field(strict=True, ge=0, le=65_535)
+    bucket_count: int = Field(strict=True, ge=0, le=65_535)
+
+
+class _NonDirectionalPositionMetadata(BaseModel):
+    instrument: None = None
+
+
+class V1CtfPositionMetadata(_NonDirectionalPositionMetadata):
+    module: Literal[TokenModule.V1_CTF]
+    module_id: Literal[0]
+
+
+class BinaryPositionMetadata(_NonDirectionalPositionMetadata):
+    module: Literal[TokenModule.BINARY]
+    module_id: Literal[1]
+
+
+class NegRiskPositionMetadata(_NonDirectionalPositionMetadata):
+    module: Literal[TokenModule.NEG_RISK]
+    module_id: Literal[2]
+
+
+class ComboPositionMetadata(_NonDirectionalPositionMetadata):
+    module: Literal[TokenModule.COMBO]
+    module_id: Literal[3]
+
+
+class DirectionalPositionMetadata(BaseModel):
+    module: Literal[TokenModule.DIRECTIONAL]
+    module_id: Literal[4]
+    instrument: PositionInstrument | None = None
+
+
+PositionMetadata: TypeAlias = Annotated[
+    V1CtfPositionMetadata
+    | BinaryPositionMetadata
+    | NegRiskPositionMetadata
+    | ComboPositionMetadata
+    | DirectionalPositionMetadata,
+    Field(discriminator="module"),
+]
 
 
 class Position(BaseModel):
@@ -62,6 +113,7 @@ class Position(BaseModel):
     negative_risk: bool
     archived: bool
     verified: bool
+    metadata: PositionMetadata | None = None
     title: str | None = None
     slug: str | None = None
     icon: str | None = None
@@ -398,6 +450,8 @@ class UserVolume(BaseModel):
 
 __all__ = [
     "Position",
+    "PositionInstrument",
+    "PositionMetadata",
     "ComboPositionMarketEvent",
     "ComboPositionMarket",
     "ComboPositionLeg",

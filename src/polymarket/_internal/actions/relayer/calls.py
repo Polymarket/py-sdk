@@ -9,6 +9,7 @@ from eth_utils.crypto import keccak
 from eth_utils.hexadecimal import decode_hex
 
 from polymarket.errors import UnexpectedResponseError, UserInputError
+from polymarket.models.types import DirectionalEventId
 from polymarket.types import EvmAddress, HexString
 
 MAX_UINT256 = (1 << 256) - 1
@@ -24,6 +25,7 @@ _DEPOSIT_WALLET_AUTHORIZE_SESSION_SIGNER_SELECTOR = _selector(
 )
 _DEPOSIT_WALLET_REVOKE_SESSION_SIGNER_SELECTOR = _selector("revokeSessionSigner(address)")
 _ERC20_ALLOWANCE_SELECTOR = _selector("allowance(address,address)")
+_ERC20_BALANCE_OF_SELECTOR = _selector("balanceOf(address)")
 _ERC20_TRANSFER_SELECTOR = _selector("transfer(address,uint256)")
 _ERC1155_BALANCE_OF_SELECTOR = _selector("balanceOf(address,uint256)")
 _ERC1155_BALANCE_OF_BATCH_SELECTOR = _selector("balanceOfBatch(address[],uint256[])")
@@ -100,6 +102,15 @@ def erc20_allowance_call(
 
 
 def decode_erc20_allowance_result(data: str) -> int:
+    return cast(int, _decode_return_data(data, "uint256"))
+
+
+def erc20_balance_of_call(*, token_address: EvmAddress, owner: EvmAddress) -> TransactionCall:
+    payload = _ERC20_BALANCE_OF_SELECTOR + abi_encode(["address"], [str(owner)])
+    return TransactionCall(to=token_address, data=HexString("0x" + payload.hex()))
+
+
+def decode_erc20_balance_of_result(data: str) -> int:
     return cast(int, _decode_return_data(data, "uint256"))
 
 
@@ -262,6 +273,28 @@ def router_redeem_call(
     return TransactionCall(to=router, data=cast(HexString, "0x" + payload.hex()))
 
 
+def router_merge_directional_call(
+    *, router: EvmAddress, event_id: DirectionalEventId, low_line: int, high_line: int, amount: int
+) -> TransactionCall:
+    """Build a Router call that merges ABOVE at ``low_line`` and BELOW at ``high_line``."""
+    payload = _selector("mergeDirectional(bytes29,uint256,uint256,uint256)") + abi_encode(
+        ["bytes29", "uint256", "uint256", "uint256"],
+        [bytes.fromhex(event_id[2:]), low_line, high_line, amount],
+    )
+    return TransactionCall(to=router, data=HexString("0x" + payload.hex()))
+
+
+def router_split_directional_call(
+    *, router: EvmAddress, event_id: DirectionalEventId, low_line: int, high_line: int, amount: int
+) -> TransactionCall:
+    """Build a Router call that splits into ABOVE at ``low_line`` and BELOW at ``high_line``."""
+    payload = _selector("splitDirectional(bytes29,uint256,uint256,uint256)") + abi_encode(
+        ["bytes29", "uint256", "uint256", "uint256"],
+        [bytes.fromhex(event_id[2:]), low_line, high_line, amount],
+    )
+    return TransactionCall(to=router, data=HexString("0x" + payload.hex()))
+
+
 def combinatorial_prepare_condition_call(
     *, combinatorial_module: EvmAddress, legs: list[int]
 ) -> TransactionCall:
@@ -383,6 +416,7 @@ __all__ = [
     "decode_erc1155_balance_of_result",
     "decode_erc1155_is_approved_for_all_result",
     "decode_erc20_allowance_result",
+    "decode_erc20_balance_of_result",
     "encode_proxy_call",
     "encode_safe_multisend_call",
     "erc1155_is_approved_for_all_call",
@@ -391,13 +425,16 @@ __all__ = [
     "erc1155_set_approval_for_all_call",
     "erc20_allowance_call",
     "erc20_approval_call",
+    "erc20_balance_of_call",
     "erc20_transfer_call",
     "merge_positions_call",
     "merge_v2_call",
     "redeem_v2_call",
     "router_merge_call",
+    "router_merge_directional_call",
     "router_redeem_call",
     "router_split_call",
+    "router_split_directional_call",
     "revoke_session_signer_call",
     "split_position_call",
     "split_v2_call",

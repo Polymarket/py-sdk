@@ -259,6 +259,11 @@ class Event(BaseModel):
     id: EventId
     version: ProtocolVersion | None = None
     parent_event_id: EventId | None = Field(default=None, validation_alias="parentEventId")
+    module_type: str | None = Field(
+        default=None,
+        validation_alias="moduleType",
+        description='Module the event belongs to, such as "directional" for a directional event.',
+    )
     ticker: str | None = None
     slug: str | None = None
     title: str | None = None
@@ -335,6 +340,7 @@ class Event(BaseModel):
             "id": data.get("id"),
             "version": data.get("version"),
             "parent_event_id": data.get("parentEventId"),
+            "module_type": data.get("moduleType"),
             "ticker": data.get("ticker"),
             "slug": data.get("slug"),
             "title": data.get("title"),
