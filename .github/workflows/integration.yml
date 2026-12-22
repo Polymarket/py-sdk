@@ -10,6 +10,13 @@ permissions:
 jobs:
   integration:
     name: Integration tests
+    # This job runs on a self-hosted runner and reads wallet secrets. In a
+    # called workflow, `github` is the caller's context, so only a push or a
+    # manual run in this repository gets the runner. A pull request (from a
+    # fork or a branch) that calls this file is skipped.
+    if: >-
+      github.repository == 'Polymarket/py-sdk' &&
+      (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
     runs-on: arc-public-runner-set-euw1
 
     steps:
