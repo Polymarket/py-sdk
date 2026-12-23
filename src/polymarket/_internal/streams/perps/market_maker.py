@@ -193,6 +193,10 @@ class MarketMakerOrderEntry(GatewaySocket):
             raise TransportError("Perps account feed is unavailable. Order was not sent.")
         reply = await self.request(command)
         _receipt(reply, "order_placed", market)
+        if reply.get("order_id") is None:
+            raise UnexpectedResponseError(
+                "Gateway accepted the order without an order ID. Reconcile before retrying."
+            )
         legs = reply.get("leg_ids", [])
         if (
             reply.get("client_order_id") != order["c"]

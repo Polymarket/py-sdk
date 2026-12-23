@@ -56,7 +56,7 @@ class GatewaySocket(PerpsOrderEntry):
 
     def begin(self) -> None:
         self._generation += 1
-        self._require_refusal_id = False
+        self._interrupted: dict[int, str | None] = {}
         self._challenge = self.future()
         self._ack = self.future()
         self._hello_sent = False
@@ -137,6 +137,7 @@ class GatewaySocket(PerpsOrderEntry):
         else:
             # Lifecycle events come through the authenticated account feed.
             return
+        self._interrupted.pop(request_id, None)
         pending = self._requests.get(request_id)
         if pending and not pending[0].done():
             pending[0].set_result(frame)
@@ -162,23 +163,27 @@ class GatewaySocket(PerpsOrderEntry):
             request_id = frame["request_id"]
             if type(request_id) is not int or request_id < 0:
                 raise UnexpectedResponseError("Invalid gateway refusal ID")
+            self._interrupted.pop(request_id, None)
             matches = [self._requests[request_id]] if request_id in self._requests else []
         elif "client_order_id" in frame:
             client_id = frame["client_order_id"]
             if not isinstance(client_id, str):
                 raise UnexpectedResponseError("Invalid gateway client order ID")
             matches = [item for item in self._requests.values() if item[1] == client_id]
+            late = [key for key, value in self._interrupted.items() if value == client_id]
+            if late:
+                if not matches and len(late) == 1:
+                    del self._interrupted[late[0]]
+                    return
+                error = TransportError("Ambiguous gateway refusal. Reconcile before retrying.")
         else:
             matches = list(self._requests.values())
-        if self._require_refusal_id and "request_id" not in frame:
-            # A late refusal may lack a request ID, even when the command had one.
-            # Never turn that uncertainty into a definite rejection of a later write.
             if not matches:
+                self.lost(TransportError("Uncorrelated gateway refusal"))
                 return
-            error = TransportError("Uncorrelated gateway refusal. Reconcile before retrying.")
-        if not matches and "request_id" not in frame and "client_order_id" not in frame:
-            self.lost(TransportError("Uncorrelated gateway refusal"))
-            return
+            if self._interrupted:
+                # The refusal could belong to an interrupted request.
+                error = TransportError("Uncorrelated gateway refusal. Reconcile before retrying.")
         if len(matches) > 1:
             self.lost(TransportError("Ambiguous gateway refusal. Reconcile before retrying."))
         elif matches and not matches[0][0].done():
@@ -209,15 +214,16 @@ class GatewaySocket(PerpsOrderEntry):
         try:
             async with asyncio.timeout(10):
                 await self.send(command)
-                return await pending
+                return await asyncio.shield(pending)
         except (TimeoutError, asyncio.CancelledError) as exc:
             error = TransportError("Gateway receipt interrupted. Reconcile before retrying.")
-            if request_id:
-                # Request IDs are never reused. Keep other writes and quotes live.
-                self._require_refusal_id = True
-            else:
-                # An untagged control receipt could satisfy the next control.
-                self.lost(error)
+            if not pending.done():
+                if request_id:
+                    # Keep other quotes live while waiting for a late receipt.
+                    self._interrupted[request_id] = self._requests[request_id][1]
+                else:
+                    # An untagged control receipt could satisfy the next control.
+                    self.lost(error)
             if isinstance(exc, asyncio.CancelledError):
                 raise
             raise error from exc

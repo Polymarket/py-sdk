@@ -222,7 +222,6 @@ def test_cancelling_a_tagged_request_leaves_other_quotes_alone(
             abandoned.cancel()
             with pytest.raises(asyncio.CancelledError):
                 await abandoned
-            await gateway.send(type="error", request_id=first["request_id"], code="late")
             await gateway.send(
                 type="batch_result",
                 request_id=second["request_id"],
@@ -237,7 +236,17 @@ def test_cancelling_a_tagged_request_leaves_other_quotes_alone(
             await gateway.send(type="error", code="rejected")
             with pytest.raises(TransportError, match="Reconcile"):
                 await next_order
+            await gateway.send(type="error", request_id=first["request_id"], code="late")
+            current = asyncio.create_task(session.cancel_order(instrument_id=7, order_id=4))
+            await gateway.receive()
+            await gateway.send(type="error", code="rate_limit")
+            with pytest.raises(RequestRejectedError, match="rate_limit"):
+                await current
             assert len(gateway.hellos) == 1
+
+            await gateway.send(type="error", code="unauthorized")
+            event = await anext(session)
+            assert event.type == "resync" and event.reason == "reconnect"
 
     asyncio.run(asyncio.wait_for(run(), 5))
 
@@ -330,7 +339,10 @@ def test_mixed_batches_retry_only_in_flight(monkeypatch: pytest.MonkeyPatch) -> 
     asyncio.run(asyncio.wait_for(run(), 10))
 
 
-def test_gateway_placement_uses_shared_account_iterator(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("cancel_waiter", [False, True])
+def test_gateway_placement_uses_shared_account_iterator(
+    monkeypatch: pytest.MonkeyPatch, cancel_waiter: bool
+) -> None:
     async def run() -> None:
         async with (
             _client(monkeypatch) as (client, gateway),
@@ -352,6 +364,10 @@ def test_gateway_placement_uses_shared_account_iterator(monkeypatch: pytest.Monk
                 {"kind": "stop_loss", "trigger_price_ticks": "9500", "quantity_lots": "10000"}
             ]
             coid = command["client_order_id"]
+            if cancel_waiter:
+                placed.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await placed
             await gateway.account.changes(
                 {
                     "family": "order",
@@ -382,6 +398,11 @@ def test_gateway_placement_uses_shared_account_iterator(monkeypatch: pytest.Monk
                 order_id=str(_MAX_ID),
                 leg_ids=["77"],
             )
+            if cancel_waiter:
+                event = await anext(session)
+                assert event.type == "order" and event.payload.id == _MAX_ID
+                assert event.payload.client_order_id == coid
+                return
             result = await placed
             assert result.order.id == _MAX_ID
             assert result.tp_sl and result.tp_sl.stop_loss and result.tp_sl.stop_loss.order_id == 77
