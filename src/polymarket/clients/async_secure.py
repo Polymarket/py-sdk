@@ -1336,9 +1336,11 @@ class AsyncSecureClient:
         """Open a trading session, optionally using saved v2 credentials.
 
         A fresh session or saved v1 credential requires two wallet signatures.
-        A provisioned gateway requests one additional signature on first use.
+        On first use a provisioned gateway must advertise its public key and
+        requires one additional wallet signature for the saved forwarding grant.
         Set cancel_on_disconnect=True to cancel orders from that gateway connection
         on disconnect, including intentional close. The default is False.
+        With this enabled, gateway loss emits a resync event on the session iterator.
         Save the returned credential privately and pass it back on the next open.
         Experimental: may change in a breaking way in any release, including patch releases.
         """

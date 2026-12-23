@@ -180,6 +180,8 @@ def test_credential_reuse_reconnect_and_epoch_loss(monkeypatch: pytest.MonkeyPat
                 assert grant["wallet_signature"] not in session.credentials._repr_html_()
                 assert isinstance(grant["nonce"], str)
                 await first.close()
+                event = await anext(session)
+                assert event.type == "resync" and event.reason == "reconnect"
                 await gateway.connections.get()
                 assert gateway.account.generation == 1
                 assert session.credentials.model_dump(mode="json") == saved
@@ -203,6 +205,41 @@ def test_credential_reuse_reconnect_and_epoch_loss(monkeypatch: pytest.MonkeyPat
                     await second.cancel_all_orders()
 
     asyncio.run(asyncio.wait_for(run(), 10))
+
+
+def test_cancelling_a_tagged_request_leaves_other_quotes_alone(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def run() -> None:
+        async with (
+            _client(monkeypatch) as (client, gateway),
+            await client.open_perps_session(cancel_on_disconnect=True) as session,
+        ):
+            abandoned = asyncio.create_task(session.cancel_order(instrument_id=7, order_id=1))
+            first = await gateway.receive()
+            other = asyncio.create_task(session.cancel_order(instrument_id=7, order_id=2))
+            second = await gateway.receive()
+            abandoned.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await abandoned
+            await gateway.send(type="error", request_id=first["request_id"], code="late")
+            await gateway.send(
+                type="batch_result",
+                request_id=second["request_id"],
+                results=[{"index": 0, "terminal": {"status": "accepted", "order_id": "2"}}],
+            )
+            result = await other
+            assert result.status == "ok" and result.order_id == 2
+
+            # An untagged refusal is no longer safe to attribute to the sole waiter.
+            next_order = asyncio.create_task(session.cancel_order(instrument_id=7, order_id=3))
+            await gateway.receive()
+            await gateway.send(type="error", code="rejected")
+            with pytest.raises(TransportError, match="Reconcile"):
+                await next_order
+            assert len(gateway.hellos) == 1
+
+    asyncio.run(asyncio.wait_for(run(), 5))
 
 
 def test_mixed_batches_retry_only_in_flight(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -368,6 +405,21 @@ def test_gateway_placement_uses_shared_account_iterator(monkeypatch: pytest.Monk
             )
             with pytest.raises(RequestRejectedError, match="post_only_cross"):
                 await rejected
+            missing_id = asyncio.create_task(
+                session.place_order(
+                    instrument_id=7, side="BUY", quantity="1", price="99", time_in_force="gtc"
+                )
+            )
+            request = await gateway.receive()
+            await gateway.send(
+                type="order_placed",
+                request_id=request["request_id"],
+                client_order_id=request["client_order_id"],
+                market_id=7,
+                wal_sequence="2",
+            )
+            with pytest.raises(UnexpectedResponseError):
+                await missing_id
 
     asyncio.run(asyncio.wait_for(run(), 10))
 

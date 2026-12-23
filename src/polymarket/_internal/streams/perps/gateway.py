@@ -37,18 +37,26 @@ class GatewaySocket(PerpsOrderEntry):
         signer: LocalAccount | None,
         cancel_on_disconnect: bool,
         on_terminal: Callable[[Exception], None],
+        on_disconnect: Callable[[], None],
     ) -> None:
         super().__init__(url, key)
         self._signer = signer
         self._cancel_on_disconnect = cancel_on_disconnect
         self._on_terminal = on_terminal
+        self._on_disconnect = on_disconnect
         self._request_id = 0
         self._generation = 0
         self._control = asyncio.Lock()
         self._requests: dict[int, tuple[asyncio.Future[Any], str | None]] = {}
 
+    def lost(self, error: Exception) -> None:
+        if self.ready and not self.closed and self._cancel_on_disconnect:
+            self._on_disconnect()
+        super().lost(error)
+
     def begin(self) -> None:
         self._generation += 1
+        self._require_refusal_id = False
         self._challenge = self.future()
         self._ack = self.future()
         self._hello_sent = False
@@ -162,6 +170,12 @@ class GatewaySocket(PerpsOrderEntry):
             matches = [item for item in self._requests.values() if item[1] == client_id]
         else:
             matches = list(self._requests.values())
+        if self._require_refusal_id and "request_id" not in frame:
+            # A late refusal may lack a request ID, even when the command had one.
+            # Never turn that uncertainty into a definite rejection of a later write.
+            if not matches:
+                return
+            error = TransportError("Uncorrelated gateway refusal. Reconcile before retrying.")
         if not matches and "request_id" not in frame and "client_order_id" not in frame:
             self.lost(TransportError("Uncorrelated gateway refusal"))
             return
@@ -197,9 +211,13 @@ class GatewaySocket(PerpsOrderEntry):
                 await self.send(command)
                 return await pending
         except (TimeoutError, asyncio.CancelledError) as exc:
-            # An untagged late receipt must never satisfy the next command.
             error = TransportError("Gateway receipt interrupted. Reconcile before retrying.")
-            self.lost(error)
+            if request_id:
+                # Request IDs are never reused. Keep other writes and quotes live.
+                self._require_refusal_id = True
+            else:
+                # An untagged control receipt could satisfy the next control.
+                self.lost(error)
             if isinstance(exc, asyncio.CancelledError):
                 raise
             raise error from exc

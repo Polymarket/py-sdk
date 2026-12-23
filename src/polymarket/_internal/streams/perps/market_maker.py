@@ -150,6 +150,7 @@ class MarketMakerOrderEntry(GatewaySocket):
         signer: LocalAccount | None,
         cancel_on_disconnect: bool,
         on_terminal: Callable[[Exception], None],
+        on_disconnect: Callable[[], None],
         api: AsyncTransport,
         account_ready: Callable[[], bool],
     ) -> None:
@@ -159,6 +160,7 @@ class MarketMakerOrderEntry(GatewaySocket):
             signer=signer,
             cancel_on_disconnect=cancel_on_disconnect,
             on_terminal=on_terminal,
+            on_disconnect=on_disconnect,
         )
         self._api = api
         self._account_ready = account_ready

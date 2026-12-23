@@ -227,6 +227,7 @@ class PerpsSession:
                 signer=owner_signer,
                 cancel_on_disconnect=cancel_on_disconnect,
                 on_terminal=self._begin_close,
+                on_disconnect=lambda: self._emit_event(PerpsResyncEvent(reason="reconnect")),
                 api=self._api,
                 account_ready=lambda: self._feed.ready and not self.closed,
             )
