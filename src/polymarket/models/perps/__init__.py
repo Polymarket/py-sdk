@@ -31,7 +31,7 @@ from polymarket.models.perps.builders import (
     PerpsLiquidityRole,
 )
 from polymarket.models.perps.chases import PerpsChase, PerpsChaseAccepted, PerpsChaseId
-from polymarket.models.perps.credentials import PerpsCredentials
+from polymarket.models.perps.credentials import PerpsCredentials, PerpsMarketMakerGrant
 from polymarket.models.perps.events import (
     PerpsBalanceEvent,
     PerpsBboEvent,
@@ -105,8 +105,10 @@ from polymarket.models.perps.orders import (
     PerpsCancelOrderRejection,
     PerpsCancelOrderResult,
     PerpsCancelOrderSuccess,
+    PerpsCancelOrderUnknown,
     PerpsFill,
     PerpsLeverageUpdateRejection,
+    PerpsLeverageUpdateUnknown,
     PerpsLiquidationDetails,
     PerpsLiquidationMethod,
     PerpsOrder,
@@ -218,6 +220,7 @@ __all__ = [
     "PerpsBookUpdate",
     "PerpsCancelOrderErrorCode",
     "PerpsCancelOrderRejection",
+    "PerpsCancelOrderUnknown",
     "PerpsCancelOrderResult",
     "PerpsCancelOrderSuccess",
     "PerpsOrderTarget",
@@ -229,6 +232,7 @@ __all__ = [
     "PerpsCandleEvent",
     "PerpsClientOrderId",
     "PerpsCredentials",
+    "PerpsMarketMakerGrant",
     "PerpsCrossLiquidationWarningNotification",
     "PerpsDeposit",
     "PerpsDepositEvent",
@@ -262,6 +266,7 @@ __all__ = [
     "PerpsKlineInterval",
     "PerpsLeverageUpdate",
     "PerpsLeverageUpdateRejection",
+    "PerpsLeverageUpdateUnknown",
     "PerpsKnownWithdrawalStatus",
     "PerpsLimitOrderCanceledNotification",
     "PerpsLiquidationWarningNotification",

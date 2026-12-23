@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING, Literal, TypeAlias
 from polymarket.rate_limit import RateLimitUpdate
 
 if TYPE_CHECKING:
-    from polymarket.models.perps.orders import PerpsCancelOrderResult
+    from polymarket.models.perps.orders import PerpsCancelOrderResult, PerpsPostOrderAck
 
 
 class PolymarketError(Exception):
@@ -111,6 +111,22 @@ class RequestRejectedError(PolymarketError):
         self.code = code
         self.retry_after = retry_after
         self.restriction = restriction
+
+
+class PerpsPartialProtectionError(RequestRejectedError):
+    """A protection leg was rejected. Results follow the requested TP, SL order."""
+
+    def __init__(self, reason: str, *, results: tuple[PerpsPostOrderAck, ...]) -> None:
+        super().__init__(reason, status=200, code=reason)
+        self.results = results
+
+
+class PerpsProtectionUnknownError(TransportError):
+    """Reconcile uncertain protection legs before retrying. Confirmed results are retained."""
+
+    def __init__(self, *, results: tuple[PerpsPostOrderAck, ...]) -> None:
+        super().__init__("Position protection outcome unknown. Reconcile before retrying.")
+        self.results = results
 
 
 class OrderHeartbeatMismatchError(RequestRejectedError):

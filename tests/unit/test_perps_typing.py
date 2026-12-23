@@ -28,6 +28,7 @@ from polymarket.models.perps import (
     PerpsCancelOrderRejection,
     PerpsCancelOrderResult,
     PerpsCancelOrderSuccess,
+    PerpsCancelOrderUnknown,
     PerpsCancelRetryOptions,
     PerpsChase,
     PerpsChaseAccepted,
@@ -203,6 +204,8 @@ if TYPE_CHECKING:
         if result.status == "err":
             assert_type(result, PerpsCancelOrderRejection)
             assert_type(result.error, PerpsCancelOrderErrorCode | str)
+        elif result.status == "unknown":
+            assert_type(result, PerpsCancelOrderUnknown)
         else:
             assert_type(result, PerpsCancelOrderSuccess)
         assert_type(

@@ -46,6 +46,8 @@ from polymarket._internal.actions.perps.trading import (
     post_orders as post_perps_orders,
 )
 from polymarket._internal.streams.perps.account_events import account_events
+from polymarket._internal.streams.perps.connection import PerpsOrderEntry
+from polymarket._internal.streams.perps.market_maker import MarketMakerOrderEntry
 from polymarket._internal.streams.perps.retail import RetailAccountFeed, RetailOrderEntry
 from polymarket._internal.ws.backoff import jittered_backoff
 from polymarket.clients._transport import AsyncTransport, TransportOptions
@@ -94,6 +96,7 @@ from polymarket.models.perps.orders import (
     PerpsCancelOrderResult,
     PerpsFill,
     PerpsLeverageUpdateRejection,
+    PerpsLeverageUpdateUnknown,
     PerpsOrder,
     PerpsPostOrderAck,
     PerpsUpdateLeverageResult,
@@ -158,7 +161,7 @@ class PerpsSession:
 
     An authenticated Perps account session.
 
-    The session combines a retail order socket, a private account socket, and signed HTTP reads.
+    The session combines an order socket, a private account socket, and signed HTTP reads.
     Iterate over the session to receive
     :class:`~polymarket.models.perps.PerpsSessionEvent` updates.
     With ``include_builder_fills``, the same iterator includes receipts earned
@@ -177,6 +180,8 @@ class PerpsSession:
         rest_url: str,
         account_ws_url: str,
         order_ws_url: str,
+        provisioned: bool = False,
+        cancel_on_disconnect: bool = False,
         logger: logging.Logger | None = None,
         on_close: Callable[[PerpsSession], None] | None = None,
     ) -> None:
@@ -193,7 +198,13 @@ class PerpsSession:
         self._include_builder_fills = include_builder_fills
         self._builder_consent_lock = asyncio.Lock()
         self._chain_id = chain_id
-        self._credentials = credential.credentials
+        if cancel_on_disconnect and not provisioned:
+            raise UserInputError("cancel_on_disconnect requires a provisioned gateway")
+        if provisioned and not order_ws_url.lower().startswith("wss://"):
+            raise UserInputError("A provisioned gateway requires a secure WebSocket URL")
+        self._credential = credential
+        self._provisioned = provisioned
+        self._closing: asyncio.Task[None] | None = None
         self._logger = logger or logging.getLogger("polymarket.perps.session")
         self._on_session_close = on_close
         self._api = AsyncTransport(
@@ -201,7 +212,6 @@ class PerpsSession:
             logger=logger,
             options=TransportOptions(event_hooks={"request": [credential.sign_request]}),
         )
-        self._entry = RetailOrderEntry(order_ws_url, credential)
         self._feed = RetailAccountFeed(
             account_ws_url,
             credential,
@@ -209,6 +219,19 @@ class PerpsSession:
             publish=self._on_publication,
             resync=lambda reason: self._emit_event(PerpsResyncEvent(reason=reason)),
         )
+        self._entry: PerpsOrderEntry
+        if provisioned:
+            self._entry = MarketMakerOrderEntry(
+                order_ws_url,
+                credential,
+                signer=owner_signer,
+                cancel_on_disconnect=cancel_on_disconnect,
+                on_terminal=self._begin_close,
+                api=self._api,
+                account_ready=lambda: self._feed.ready and not self.closed,
+            )
+        else:
+            self._entry = RetailOrderEntry(order_ws_url, credential)
         self._queue: asyncio.Queue[PerpsSessionEvent | _EndSentinel] = asyncio.Queue(
             maxsize=_QUEUE_SIZE
         )
@@ -353,7 +376,7 @@ class PerpsSession:
     @property
     def credentials(self) -> PerpsCredentials:
         """Delegated credentials backing this session."""
-        return self._credentials
+        return self._credential.credentials
 
     @property
     def closed(self) -> bool:
@@ -388,6 +411,8 @@ class PerpsSession:
         ]
         try:
             await asyncio.gather(*tasks)
+            if self._closed:
+                raise self._end_error or TransportError("Perps session closed during setup")
         except BaseException:
             for task in tasks:
                 task.cancel()
@@ -397,12 +422,20 @@ class PerpsSession:
         return self
 
     async def close(self) -> None:
-        """Close the session and release its connection."""
+        """Close both sockets. Opted-in gateway orders are cancelled on intentional close too."""
+        self._begin_close()
+        assert self._closing is not None
+        await asyncio.shield(self._closing)
+
+    def _begin_close(self, error: Exception | None = None) -> None:
         if self._closed:
             return
         self._closed = True
-        self._reject_event_waiters(TransportError("Perps session closed."))
-        self._end()
+        self._reject_event_waiters(error or TransportError("Perps session closed."))
+        self._end(error)
+        self._closing = asyncio.create_task(self._shutdown())
+
+    async def _shutdown(self) -> None:
         await asyncio.gather(self._entry.close(), self._feed.close())
         await self._api.close()
         if self._on_session_close is not None:
@@ -549,6 +582,8 @@ class PerpsSession:
                 reduce_only=reduce_only,
                 client_order_id=client_order_id,
             )
+        if self.closed or not self._feed.ready:
+            raise TransportError("Perps account feed is unavailable. Order was not sent.")
         return await place_perps_order(
             self,
             request,
@@ -566,7 +601,8 @@ class PerpsSession:
         """Post one or more orders and return queue-entry acknowledgements.
 
         This is a low-level method; :meth:`place_order` is the common path when
-        callers want to wait for the resulting order update.
+        callers want to wait for the resulting order update. Check account state before
+        resubmitting any order with status "unknown".
         """
         return await post_perps_orders(self, orders, expires_at=expires_at)
 
@@ -588,8 +624,8 @@ class PerpsSession:
         other trigger armed while a same-side position remains.
         """
         if self.builder_attribution is not None:
-            raise UserInputError("Retail position protection cannot carry builder attribution")
-        if isinstance(stop_loss, PerpsPositionTrailingStop):
+            raise UserInputError("Position protection cannot carry builder attribution")
+        if not self._provisioned and isinstance(stop_loss, PerpsPositionTrailingStop):
             portfolio = await self.fetch_portfolio()
             position = next(
                 (
@@ -639,7 +675,7 @@ class PerpsSession:
         expires_at: datetime | int | None = None,
         retry: PerpsCancelRetryOptions | Literal[False] | None = None,
     ) -> PerpsCancelOrderResult:
-        """Cancel one order by its instrument and either identifier."""
+        """Cancel one order. Reconcile an unknown outcome before retrying."""
         if order_id is not None and client_order_id is None:
             return (
                 await self.cancel_orders(
@@ -665,7 +701,10 @@ class PerpsSession:
         expires_at: datetime | int | None = None,
         retry: PerpsCancelRetryOptions | Literal[False] | None = None,
     ) -> tuple[PerpsCancelOrderResult, ...]:
-        """Cancel a batch across instruments using one selector kind, preserving result order."""
+        """Cancel across instruments using one selector kind, preserving result order.
+
+        Only order_in_flight rejections are retried. Reconcile unknown outcomes first.
+        """
         if not orders or not all(
             type(target) in (PerpsOrderTarget, PerpsClientOrderTarget)
             and type(target) is type(orders[0])
@@ -852,10 +891,8 @@ class PerpsSession:
             client_order_id=client_order_id,
         )
         args["coid"] = args.pop("c", None) or secrets.token_hex(16)
-        result = retail.receipt(
-            await self._api.post_json(
-                "/v1/trade/chases", json={**args, **retail.deadline(expires_at)}
-            )
+        result = await self._entry.parent(
+            self._api, "place_chase", args, to_epoch_ms("expires_at", expires_at)
         )
         return PerpsChaseAccepted.parse_response(
             {"status": "ok", "chid": result["parent_id"], "ts": result.get("ts")}
@@ -877,15 +914,11 @@ class PerpsSession:
         of an unknown, ended or foreign chase is rejected. No automatic retry occurs.
         """
         parent = await retail.parent(self._api, "chase", chase_id)
-        retail.receipt(
-            await self._api.delete_json(
-                "/v1/trade/chases",
-                json={
-                    "iid": parent["market"],
-                    "chid": str(chase_id),
-                    **retail.deadline(expires_at),
-                },
-            )
+        await self._entry.parent(
+            self._api,
+            "cancel_chase",
+            {"market_id": parent["market"], "parent_id": str(chase_id)},
+            to_epoch_ms("expires_at", expires_at),
         )
 
     async def create_twap(
@@ -937,7 +970,6 @@ class PerpsSession:
             "slip_bps": slippage_bps,
             "reduce_only": reduce_only,
             "randomize": randomize,
-            **retail.deadline(expires_at),
         }
         if interval_ms is not None:
             data["interval_ns"] = str(interval_ms * 1_000_000)
@@ -946,35 +978,58 @@ class PerpsSession:
                 data["min_price_ticks" if key == "min_px" else "max_price_ticks"] = retail.units(
                     args[key], m.price_decimals, 2**63 - 1
                 )
-        result = retail.receipt(await self._api.post_json("/v1/orders/twap", json=data))
+        result = await self._entry.parent(
+            self._api, "place_twap", data, to_epoch_ms("expires_at", expires_at)
+        )
         return PerpsTwapAccepted.parse_response(
-            {"status": "ok", "twid": result["order_id"], "ts": result.get("ts")}
+            {"status": "ok", "twid": result["parent_id"], "ts": result.get("ts")}
         )
 
     async def fetch_twaps(self) -> tuple[PerpsTwap, ...]:
         """Fetch active TWAP runs."""
         return await retail.active_twaps(self._api)
 
+    async def _control_twap(
+        self,
+        twap_id: int,
+        action: Literal["pause", "resume", "cancel"],
+        expires_at: datetime | int | None,
+    ) -> None:
+        operation, body = await retail.twap_control(self._api, twap_id, action)
+        await self._entry.parent(self._api, operation, body, to_epoch_ms("expires_at", expires_at))
+
     async def pause_twap(self, *, twap_id: int, expires_at: datetime | int | None = None) -> None:
         """Pause an active TWAP."""
-        await retail.control_twap(self._api, twap_id, "pause", expires_at)
+        await self._control_twap(twap_id, "pause", expires_at)
 
     async def resume_twap(self, *, twap_id: int, expires_at: datetime | int | None = None) -> None:
         """Resume an active TWAP."""
-        await retail.control_twap(self._api, twap_id, "resume", expires_at)
+        await self._control_twap(twap_id, "resume", expires_at)
 
     async def cancel_twap(self, *, twap_id: int, expires_at: datetime | int | None = None) -> None:
         """Cancel an active TWAP."""
-        await retail.control_twap(self._api, twap_id, "cancel", expires_at)
+        await self._control_twap(twap_id, "cancel", expires_at)
+
+    @overload
+    async def arm_auto_cancel(
+        self, *, cancel_at: datetime | int, expires_at: datetime | int | None = None
+    ) -> None: ...
+
+    @overload
+    async def arm_auto_cancel(
+        self, *, ttl_ms: int, expires_at: datetime | int | None = None
+    ) -> None: ...
 
     async def arm_auto_cancel(
         self,
         *,
-        cancel_at: datetime | int,
+        cancel_at: datetime | int | None = None,
+        ttl_ms: int | None = None,
         expires_at: datetime | int | None = None,
     ) -> None:
         """Arm the auto-cancel switch that cancels all open Perps orders at
-        ``cancel_at``.
+        the requested deadline. Supply cancel_at, or use ttl_ms (1,000 to 60,000)
+        on a provisioned account. Repeating ttl_ms refreshes the relative lease.
 
         The switch is one-shot: once it fires and open orders are cancelled,
         the schedule clears itself and orders placed afterwards are
@@ -998,6 +1053,24 @@ class PerpsSession:
         Raises :class:`polymarket.AutoCancelDailyLimitError` when the daily
         trigger limit has been reached.
         """
+        if self.closed:
+            raise TransportError("Perps session is closed")
+        if ttl_ms is not None:
+            if cancel_at is not None or not self._provisioned:
+                raise UserInputError("ttl_ms requires a provisioned gateway and excludes cancel_at")
+            if type(ttl_ms) is not int or not 1000 <= ttl_ms <= 60000:
+                raise UserInputError("ttl_ms must be an integer between 1000 and 60000")
+            retail.receipt(
+                await self._api.patch_json(
+                    "/v2/account/lease",
+                    json={
+                        "mode": "relative",
+                        "ttl_ns": str(ttl_ms * 1_000_000),
+                        **retail.deadline(expires_at),
+                    },
+                )
+            )
+            return
         cancel_at_ms = to_epoch_ms("cancel_at", cancel_at)
         if cancel_at_ms is None or cancel_at_ms < now_ms() + _MIN_AUTO_CANCEL_BUFFER_MS:
             raise UserInputError("cancel_at must be at least 5 seconds in the future.")
@@ -1023,6 +1096,8 @@ class PerpsSession:
         Disarming is always allowed, even when the daily trigger limit has
         been reached.
         """
+        if self.closed:
+            raise TransportError("Perps session is closed")
         retail.receipt(
             await self._api.patch_json(
                 "/v2/account/lease",
@@ -1048,7 +1123,7 @@ class PerpsSession:
     ) -> tuple[PerpsBatchLeverageResult, ...]:
         """Update leverage for 1–100 unique instruments in request order.
 
-        The operation is sequential and non-atomic. Per-instrument rejections
+        Reconcile any unknown outcomes before retrying. Per-instrument rejections
         are returned as data. In particular, ``internal_error`` means whether
         that instrument's update was applied is unknown. Whole-request and
         transport failures raise the normal SDK errors.
@@ -1313,6 +1388,7 @@ class PerpsSession:
         rows: list[RawPerpsOrder],
         *,
         group: Literal["order", "position"] | None,
+        batch: bool = False,
         expires_at: datetime | int | None,
     ) -> list[PerpsPostOrderAck]:
         op = create_orders_op(rows, group=group)
@@ -1340,6 +1416,7 @@ class PerpsSession:
             op,
             parse=parse,
             timeout_message="Perps post order acknowledgement timed out.",
+            batch=batch,
             expires_at=expires_at,
         )
         if not acks:
@@ -1352,9 +1429,14 @@ class PerpsSession:
         *,
         parse: Callable[[object], Any],
         timeout_message: str,
+        batch: bool = False,
         expires_at: datetime | int | None = None,
     ) -> Any:
-        raw = await self._entry.post(to_command_body_op(op), to_epoch_ms("expires_at", expires_at))
+        if self.closed:
+            raise TransportError("Perps session is closed")
+        raw = await self._entry.post(
+            to_command_body_op(op), to_epoch_ms("expires_at", expires_at), batch=batch
+        )
         try:
             return parse(raw)
         except (ValueError, KeyError, TypeError) as error:
@@ -1513,6 +1595,8 @@ def _parse_batch_leverage_results(
             results.append(PerpsUpdateLeverageResult.parse_response(wire))
         elif wire.get("status") == "err":
             results.append(PerpsLeverageUpdateRejection.parse_response(wire))
+        elif wire.get("status") == "unknown":
+            results.append(PerpsLeverageUpdateUnknown.parse_response(wire))
         else:
             raise ValueError("invalid Perps batch leverage result status")
 
