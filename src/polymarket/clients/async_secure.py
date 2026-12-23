@@ -1329,12 +1329,18 @@ class AsyncSecureClient:
         *,
         builder_attribution: str | None = None,
         include_builder_fills: bool = False,
+        cancel_on_disconnect: bool = False,
         credentials: object = None,
         expires_in: "timedelta | None" = None,
     ) -> "PerpsSession":
-        """Open a retail trading session, optionally using saved v2 credentials.
+        """Open a trading session, optionally using saved v2 credentials.
 
         A fresh session or saved v1 credential requires two wallet signatures.
+        On first use a provisioned gateway must advertise its public key and
+        requires one additional wallet signature for the saved forwarding grant.
+        Set cancel_on_disconnect=True to cancel orders from that gateway connection
+        on disconnect, including intentional close. The default is False.
+        With this enabled, gateway loss emits a resync event on the session iterator.
         Save the returned credential privately and pass it back on the next open.
         Experimental: may change in a breaking way in any release, including patch releases.
         """
@@ -1342,7 +1348,15 @@ class AsyncSecureClient:
 
         environment = self._ctx.environment_config
         if not environment.perps_order_ws_url:
-            raise UserInputError("Configure the Perps retail order WebSocket to open a session")
+            raise UserInputError("Configure the Perps order WebSocket to open a session")
+        if type(cancel_on_disconnect) is not bool:
+            raise UserInputError("cancel_on_disconnect must be a bool")
+        if cancel_on_disconnect and not environment.perps_provisioned:
+            raise UserInputError("cancel_on_disconnect requires a provisioned gateway")
+        if environment.perps_provisioned and not environment.perps_order_ws_url.lower().startswith(
+            "wss://"
+        ):
+            raise UserInputError("A provisioned gateway requires a secure WebSocket URL")
         if type(include_builder_fills) is not bool:
             raise UserInputError("include_builder_fills must be a bool")
         if builder_attribution is not None:
@@ -1364,6 +1378,8 @@ class AsyncSecureClient:
             rest_url=environment.perps_url,
             account_ws_url=environment.perps_account_ws_url,
             order_ws_url=environment.perps_order_ws_url,
+            provisioned=environment.perps_provisioned,
+            cancel_on_disconnect=cancel_on_disconnect,
             logger=self._streams_logger,
             on_close=self._perps_sessions.discard,
         )

@@ -8,16 +8,10 @@ from polymarket.models.base import BaseModel
 from polymarket.models.perps._validators import parse_uint64
 
 
-class PerpsCredentials(BaseModel):
-    """Delegation for a retail trading session. Store the JSON dump privately."""
-
+class _Grant(BaseModel):
     model_config = ConfigDict(hide_input_in_errors=True, revalidate_instances="always")
 
-    account_id: int = Field(strict=True, gt=0, lt=2**32)
-    private_key: str = Field(pattern=r"^0x[0-9a-fA-F]{64}$", repr=False)
-    expires_at: datetime
     nonce: int = Field(strict=True, ge=0, lt=2**64)
-    scope: int = Field(strict=True, gt=0, lt=2**32)
     wallet_signature: str = Field(pattern=r"^0x[0-9a-fA-F]{130}$", repr=False)
 
     @field_validator("nonce", mode="before")
@@ -28,6 +22,22 @@ class PerpsCredentials(BaseModel):
     @field_serializer("nonce", when_used="json")
     def _dump_nonce(self, value: int) -> str:
         return str(value)
+
+
+class PerpsMarketMakerGrant(_Grant):
+    """Saved wallet authorization for a specific gateway."""
+
+    gateway_public_key: str = Field(pattern=r"^0x[0-9a-fA-F]{64}$")
+
+
+class PerpsCredentials(_Grant):
+    """Delegation for a trading session. Store the JSON dump privately."""
+
+    account_id: int = Field(strict=True, gt=0, lt=2**32)
+    private_key: str = Field(pattern=r"^0x[0-9a-fA-F]{64}$", repr=False)
+    expires_at: datetime
+    scope: int = Field(strict=True, gt=0, lt=2**32)
+    market_maker_grant: PerpsMarketMakerGrant | None = Field(default=None, repr=False)
 
     @field_validator("expires_at", mode="before")
     @classmethod
@@ -57,4 +67,4 @@ class PerpsCredentials(BaseModel):
         )
 
 
-__all__ = ["PerpsCredentials"]
+__all__ = ["PerpsCredentials", "PerpsMarketMakerGrant"]

@@ -24,9 +24,10 @@ from polymarket._internal.actions.perps.paging import as_json_dict
 from polymarket._internal.actions.perps.signing import now_ms, sign_owner_typed_data
 from polymarket.clients._transport import AsyncTransport
 from polymarket.errors import UnexpectedResponseError, UserInputError
-from polymarket.models.perps.credentials import PerpsCredentials
+from polymarket.models.perps.credentials import PerpsCredentials, PerpsMarketMakerGrant
 
 DEFAULT_CREDENTIAL_TTL = timedelta(days=7)
+_FORWARDING_SCOPE = (1 << 30) | 1 | 2
 _EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 _DELEGATION_FIELDS = [
     {"name": "accountId", "type": "uint32"},
@@ -94,18 +95,97 @@ class RetailCredential:
         self.wal_identity = int(domain["salt"], 16)
         self._key = Ed25519PrivateKey.from_private_bytes(bytes.fromhex(data.private_key[2:]))
         self.public = self._key.public_key().public_bytes_raw()
+        self._domain = domain
+        self._owner = owner
+        self.digest = self._verified_digest(self.public, data.scope, data)
+        self._forwarding_digest: bytes | None = None
+        if data.market_maker_grant is not None:
+            grant = data.market_maker_grant
+            self._forwarding_digest = self._verified_digest(
+                bytes.fromhex(grant.gateway_public_key[2:]), _FORWARDING_SCOPE, grant
+            )
+
+    def _verified_digest(
+        self, public: bytes, scope: int, grant: PerpsCredentials | PerpsMarketMakerGrant
+    ) -> bytes:
         message = encode_typed_data(
             full_message=_consent(
-                domain, data.account_id, self.public, self.expiry, data.nonce, data.scope
+                self._domain, self.credentials.account_id, public, self.expiry, grant.nonce, scope
             )
         )
-        self.digest = keccak(b"\x19" + message.version + message.header + message.body)
         try:
-            recovered = Account.recover_message(message, signature=data.wallet_signature)
+            recovered = Account.recover_message(message, signature=grant.wallet_signature)
         except (ValueError, TypeError, ArithmeticError, BadSignature):
             raise UserInputError("Invalid Perps delegation signature") from None
-        if recovered.lower() != owner.lower():
+        if recovered.lower() != self._owner.lower():
             raise UserInputError("Perps credentials do not match this wallet and deployment")
+        return keccak(b"\x19" + message.version + message.header + message.body)
+
+    def market_maker_hello(
+        self,
+        challenge: str,
+        keys: list[str] | None,
+        cancel_on_disconnect: bool,
+        signer: LocalAccount | None,
+    ) -> dict[str, Any]:
+        data = self.credentials
+        if now_ms() >= self.expiry:
+            raise UserInputError("Perps credentials have expired")
+        if data.scope & 3 != 3:
+            raise UserInputError("Gateway trading requires order entry and open order access")
+        if keys and self.public.hex() in keys:
+            raise UserInputError("The gateway must use a different key from the caller")
+        grant = data.market_maker_grant
+        if grant is None:
+            if not keys or signer is None:
+                raise UserInputError("Missing market-maker gateway authorization")
+            public = bytes.fromhex(keys[0])
+            nonce = secrets.randbits(64)
+            consent = _consent(
+                self._domain, data.account_id, public, self.expiry, nonce, _FORWARDING_SCOPE
+            )
+            grant = PerpsMarketMakerGrant(
+                gateway_public_key="0x" + keys[0],
+                nonce=nonce,
+                wallet_signature=sign_owner_typed_data(
+                    signer, consent, what="Perps forwarding grant"
+                ),
+            )
+            self._forwarding_digest = self._verified_digest(public, _FORWARDING_SCOPE, grant)
+            self.credentials = data.model_copy(update={"market_maker_grant": grant})
+        gateway = grant.gateway_public_key[2:].lower()
+        if gateway == self.public.hex() or (keys is not None and gateway not in keys):
+            raise UserInputError("The saved market-maker grant does not match this gateway")
+        assert self._forwarding_digest is not None
+        payload = (
+            b"matchbox/ws-mm/hello/v1\x00"
+            + bytes.fromhex(challenge)
+            + struct.pack("<I?", data.account_id, cancel_on_disconnect)
+            + self.digest
+            + self._forwarding_digest
+        )
+
+        def delegation(
+            key: str, scope: int, proof: PerpsCredentials | PerpsMarketMakerGrant
+        ) -> dict[str, Any]:
+            return {
+                "account_id": data.account_id,
+                "session_public_key": key,
+                "expires_at_unix_ms": self.expiry,
+                "nonce": proof.nonce,
+                "scope": scope,
+                "wallet_signature": proof.wallet_signature[2:].lower(),
+            }
+
+        return {
+            "type": "hello",
+            "version": 1,
+            "account_id": data.account_id,
+            "caller_delegation": delegation(self.public.hex(), data.scope, data),
+            "delegation": delegation(gateway, _FORWARDING_SCOPE, grant),
+            "features": {"cancel_on_disconnect": cancel_on_disconnect},
+            "signature": self._key.sign(payload).hex(),
+        }
 
     def authorization(
         self,

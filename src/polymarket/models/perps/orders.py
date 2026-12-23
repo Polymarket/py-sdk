@@ -249,7 +249,7 @@ class PerpsPostOrderAck(BaseModel):
     def _id(cls, value: object) -> object:
         return None if value is None else parse_uint64(value)
 
-    status: Literal["ok", "err"]
+    status: Literal["ok", "err", "unknown"]
     order_id: PerpsOrderId | None = Field(default=None, validation_alias="oid")
     client_order_id: str | None = Field(default=None, validation_alias="coid")
     error: str | None = None
@@ -268,35 +268,35 @@ class PerpsPostOrderAck(BaseModel):
         return self
 
 
-class PerpsCancelOrderSuccess(BaseModel):
-    """A successfully cancelled Perps order."""
-
+class _CancelTarget(BaseModel):
     @field_validator("order_id", mode="before")
     @classmethod
     def _id(cls, value: object) -> object:
         return None if value is None else parse_uint64(value)
 
-    status: Literal["ok"]
     order_id: PerpsOrderId | None = Field(default=None, validation_alias="oid", strict=True, ge=0)
     client_order_id: str | None = Field(
         default=None, validation_alias="coid", pattern=r"^[0-9a-f]{32}$"
     )
 
 
-class PerpsCancelOrderRejection(BaseModel):
-    """A rejected Perps order cancellation."""
+class PerpsCancelOrderSuccess(_CancelTarget):
+    """A successfully cancelled Perps order."""
 
-    @field_validator("order_id", mode="before")
-    @classmethod
-    def _id(cls, value: object) -> object:
-        return None if value is None else parse_uint64(value)
+    status: Literal["ok"]
+
+
+class PerpsCancelOrderUnknown(_CancelTarget):
+    """Reconcile this order before attempting another cancellation."""
+
+    status: Literal["unknown"]
+
+
+class PerpsCancelOrderRejection(_CancelTarget):
+    """A rejected Perps order cancellation."""
 
     status: Literal["err"]
     error: PerpsCancelOrderErrorCode | str
-    order_id: PerpsOrderId | None = Field(default=None, validation_alias="oid", strict=True, ge=0)
-    client_order_id: str | None = Field(
-        default=None, validation_alias="coid", pattern=r"^[0-9a-f]{32}$"
-    )
 
     @field_validator("error", mode="before")
     @classmethod
@@ -310,7 +310,7 @@ class PerpsCancelOrderRejection(BaseModel):
 
 
 PerpsCancelOrderResult: TypeAlias = Annotated[
-    PerpsCancelOrderSuccess | PerpsCancelOrderRejection,
+    PerpsCancelOrderSuccess | PerpsCancelOrderRejection | PerpsCancelOrderUnknown,
     Field(discriminator="status"),
 ]
 """Result of one Perps order cancellation."""
@@ -358,7 +358,16 @@ class PerpsLeverageUpdateRejection(BaseModel):
     error: str = Field(min_length=1)
 
 
-PerpsBatchLeverageResult: TypeAlias = PerpsUpdateLeverageResult | PerpsLeverageUpdateRejection
+class PerpsLeverageUpdateUnknown(BaseModel):
+    """Reconcile the instrument before attempting another leverage update."""
+
+    status: Literal["unknown"]
+    instrument_id: PerpsInstrumentId
+
+
+PerpsBatchLeverageResult: TypeAlias = (
+    PerpsUpdateLeverageResult | PerpsLeverageUpdateRejection | PerpsLeverageUpdateUnknown
+)
 
 
 __all__ = [
@@ -366,6 +375,7 @@ __all__ = [
     "PerpsCancelAllOrdersResponse",
     "PerpsCancelOrderErrorCode",
     "PerpsCancelOrderRejection",
+    "PerpsCancelOrderUnknown",
     "PerpsBatchLeverageResult",
     "PerpsCancelOrderResult",
     "PerpsCancelOrderSuccess",
@@ -375,6 +385,7 @@ __all__ = [
     "PerpsOrder",
     "PerpsPostOrderAck",
     "PerpsLeverageUpdateRejection",
+    "PerpsLeverageUpdateUnknown",
     "PerpsTpSlOrderFields",
     "PerpsUpdateLeverageResult",
 ]

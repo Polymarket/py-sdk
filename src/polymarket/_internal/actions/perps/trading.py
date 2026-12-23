@@ -15,7 +15,14 @@ from datetime import datetime
 from decimal import Decimal
 from typing import TYPE_CHECKING, Any, cast
 
-from polymarket.errors import RequestRejectedError, UnexpectedResponseError, UserInputError
+from polymarket.errors import (
+    PerpsPartialProtectionError,
+    PerpsProtectionUnknownError,
+    RequestRejectedError,
+    TransportError,
+    UnexpectedResponseError,
+    UserInputError,
+)
 from polymarket.errors import TimeoutError as SDKTimeoutError
 from polymarket.models.perps.builders import PerpsBuilderAttribution
 from polymarket.models.perps.events import PerpsOrderEvent, PerpsSessionEvent
@@ -138,6 +145,7 @@ async def post_orders(
         raise UserInputError("orders must be non-empty")
     acks = await session._send_create_orders(  # pyright: ignore[reportPrivateUsage]
         [to_raw_order(order, builder_attribution) for order in orders],
+        batch=True,
         group=None,
         expires_at=expires_at,
     )
@@ -194,18 +202,25 @@ async def place_position_tp_sl(
         group="position",
         expires_at=expires_at,
     )
+    return protection_result(acks, take_profit is not None, stop_loss is not None)
+
+
+def protection_result(
+    acks: list[PerpsPostOrderAck], take_profit: bool, stop_loss: bool
+) -> PerpsPlacedTpSlOrders:
+    if len(acks) != int(take_profit) + int(stop_loss):
+        raise UnexpectedResponseError("Incomplete position protection receipt")
+    if any(ack.status == "unknown" for ack in acks):
+        raise PerpsProtectionUnknownError(results=tuple(acks))
+    refused = next((ack for ack in acks if ack.status == "err"), None)
+    if refused and any(ack.status == "ok" for ack in acks):
+        raise PerpsPartialProtectionError(
+            refused.error or "Position protection refused", results=tuple(acks)
+        )
     placed = [_expect_ok_ack(ack) for ack in acks]
-    trigger_index = 0
-    take_profit_order = None
-    stop_loss_order = None
-    if take_profit is not None:
-        take_profit_order = PerpsPlacedTpSlOrder(order_id=placed[trigger_index])
-        trigger_index += 1
-    if stop_loss is not None:
-        stop_loss_order = PerpsPlacedTpSlOrder(order_id=placed[trigger_index])
     return PerpsPlacedTpSlOrders(
-        take_profit=take_profit_order,
-        stop_loss=stop_loss_order,
+        take_profit=PerpsPlacedTpSlOrder(order_id=placed[0]) if take_profit else None,
+        stop_loss=PerpsPlacedTpSlOrder(order_id=placed[-1]) if stop_loss else None,
     )
 
 
@@ -276,6 +291,8 @@ async def _position_exit_buy(session: PerpsSession, instrument_id: int) -> bool:
 
 
 def _expect_ok_ack(ack: PerpsPostOrderAck) -> PerpsOrderId:
+    if ack.status == "unknown":
+        raise TransportError("Perps outcome unknown. Reconcile before retrying.")
     if ack.status == "err":
         raise RequestRejectedError(ack.error or "Perps command was rejected.", status=200)
     return cast(PerpsOrderId, ack.order_id)

@@ -49,6 +49,7 @@ class _EnvironmentConfig:
     collateral_return_url: str = "https://combos-rfq-collateral-return.polymarket.com"
     perps_url: str = "https://api.perpetuals.polymarket.com"
     perps_order_ws_url: str | None = None
+    perps_provisioned: bool = False
     perps_account_ws_url: str = "wss://ws.perpetuals.polymarket.com/v1/ws"
     realtime_ws_url: str = "wss://ws-live-v2.polymarket.com/ws"
     realtime_ws_headers: dict[str, str] | None = None

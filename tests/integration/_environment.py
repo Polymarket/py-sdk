@@ -188,9 +188,13 @@ def load_integration_environment(raw_config: str | None) -> Environment:
     perps = _optional_object(fork, "perps")
     if perps is not None:
         _reject_unknown_keys(
-            perps, allowed={"rest", "accountWs", "orderWs", "headers"}, path="perps"
+            perps, allowed={"rest", "accountWs", "orderWs", "provisioned", "headers"}, path="perps"
         )
         _require_empty_headers(perps, path="perps")
+        if "provisioned" in perps:
+            if type(perps["provisioned"]) is not bool:
+                raise ValueError("perps.provisioned must be a boolean")
+            config_updates["perps_provisioned"] = perps["provisioned"]
         _copy_string(perps, "rest", config_updates, "perps_url", path="perps.rest")
         _copy_string(
             perps, "accountWs", config_updates, "perps_account_ws_url", path="perps.accountWs"
