@@ -15,6 +15,7 @@ Metered side effects:
 
 import asyncio
 from collections.abc import Callable
+from urllib.parse import urlsplit
 
 import pytest
 
@@ -28,7 +29,7 @@ from polymarket._internal.actions.relayer.calls import (
     decode_erc1155_balance_of_batch_result,
     erc1155_balance_of_batch_call,
 )
-from polymarket._internal.environment import get_environment_config
+from polymarket._internal.environment import PRODUCTION_CONFIG, get_environment_config
 from polymarket.types import EvmAddress
 
 pytestmark = pytest.mark.anyio
@@ -39,8 +40,9 @@ _HIGH_LINE = 2
 
 
 def _require_staging(client: AsyncSecureClient) -> None:
-    del client
-    pytest.skip("The unified gateway has no directional collateral return route yet")
+    gateway = get_environment_config(client.environment).predictions_url
+    if urlsplit(gateway).hostname == urlsplit(PRODUCTION_CONFIG.predictions_url).hostname:
+        pytest.skip("Directional tests require a configured staging gateway")
 
 
 def _threshold_condition_id(event_id: str, line: int) -> str:

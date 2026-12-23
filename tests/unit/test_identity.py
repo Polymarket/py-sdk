@@ -9,8 +9,8 @@ from polymarket import ApiKeyCreds
 from polymarket._internal.actions.identity import (
     build_migrate_request,
     parse_access_token_claims,
-    parse_issued_claims,
     parse_ownership_challenge,
+    parse_session_metadata,
     sign_ownership_challenge,
 )
 from polymarket.errors import UnexpectedResponseError, UserInputError
@@ -112,10 +112,22 @@ def test_migration_proves_ownership_without_sending_the_secret() -> None:
     assert credentials.secret not in str(body)
 
 
-def test_unreadable_token_is_a_caller_error_when_supplied_and_a_server_error_when_issued() -> None:
+def test_unreadable_offline_credentials_are_a_caller_error() -> None:
     token = fake_access_token(sub="not-an-address", exp=1)
 
     with pytest.raises(UserInputError):
         parse_access_token_claims(token)
+
+
+@pytest.mark.parametrize(
+    "identity",
+    [
+        {"signer": SIGNER.address, "wallet": SIGNER.address},
+        {"signer": SIGNER.address, "signatureType": 0},
+        {"signer": SIGNER.address, "wallet": SIGNER.address, "signatureType": True},
+        {"signer": SIGNER.address, "wallet": SIGNER.address, "signatureType": 4},
+    ],
+)
+def test_rejects_malformed_wallet_identity(identity: dict[str, object]) -> None:
     with pytest.raises(UnexpectedResponseError):
-        parse_issued_claims(token)
+        parse_session_metadata({"identity": identity, "expiresIn": 300})
