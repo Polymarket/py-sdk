@@ -53,9 +53,8 @@ _ROUTER_DATA = "0x" + "1234" * 8
 _CONDITION_ID = "0x03" + "cd" * 30
 _EVENT_ID = "0x" + "ee" * 32
 _OTHER_WALLET = "0x1111111111111111111111111111111111111111"
-_SUBMIT_PATH = "/v1/collateral-return/submit"
 _POSITIONS_SUBMIT_PATH = "/v1/positions/plan/submit"
-_NONCE_PATH = "/v1/account/transactions/params"
+_NONCE_PATH = "/v1/wallets/execute-params"
 
 _SUBMIT_OK = {
     "state": "STATE_NEW",
@@ -226,7 +225,7 @@ def test_execute_submits_router_call_for_deposit_wallet() -> None:
     async def run() -> None:
         client = await make_deposit_client()
         install_relayer_routes(client, [], _nonce_route(client))
-        install_combos_routes(client, submit_captured, {_SUBMIT_PATH: _SUBMIT_OK})
+        install_combos_routes(client, submit_captured, {_POSITIONS_SUBMIT_PATH: _SUBMIT_OK})
         plan = CollateralReturnPlanResponse.parse_response(_plan_payload(wallet=str(client.wallet)))
         try:
             handle = await client.execute_plan(plan=plan)
@@ -431,7 +430,6 @@ def test_sync_execute_self_heals_with_nonce_from_submit_error() -> None:
     assert submit_bodies[1]["envelope"]["nonce"] == "2"
 
 
-_PLAN_PATH = "/v1/collateral-return/plan"
 _POSITIONS_PLAN_PATH = "/v1/positions/plan"
 _DIRECTIONAL_EVENT_ID = "0x044f3ac2e5a585735d4292855e9eb6b238000600000000000000000000"
 _OTHER_DIRECTIONAL_EVENT_ID = "0x044f3ac2e5a585735d4292855e9eb6b238000700000000000000000000"
@@ -489,6 +487,30 @@ def _directional_plan_payload(*, wallet: str, scope: str, **overrides: object) -
     }
     payload.update(overrides)
     return payload
+
+
+def test_plan_combo_return_uses_the_positions_plan_route() -> None:
+    captured: list[httpx.Request] = []
+
+    async def run() -> CollateralReturnPlanResponse:
+        client = await make_deposit_client()
+        install_combos_routes(
+            client,
+            captured,
+            {_POSITIONS_PLAN_PATH: _plan_payload(wallet=str(client.wallet))},
+        )
+        try:
+            return await client.plan_collateral_return()
+        finally:
+            await client.close()
+
+    plan = asyncio.run(run())
+    assert captured[0].url.path == _POSITIONS_PLAN_PATH
+    assert request_json(captured[0]) == {
+        "wallet": str(plan.wallet),
+        "operation": "collateral_return",
+        "scope": "combo",
+    }
 
 
 def test_plan_directional_return_uses_the_positions_plan_route() -> None:

@@ -1,5 +1,7 @@
 """Tests for ``_repr_html_`` on SDK models, containers, and auth types."""
 
+# pyright: reportDeprecated=false
+
 # pyright: reportPrivateUsage=false
 
 from __future__ import annotations

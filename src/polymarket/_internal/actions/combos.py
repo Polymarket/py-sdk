@@ -39,30 +39,27 @@ from polymarket.types import EvmAddress
 # and can take well beyond the transport's standard timeout.
 _REQUEST_TIMEOUT = httpx.Timeout(connect=5.0, read=120.0, write=10.0, pool=5.0)
 
-_PLAN_PATH = "/v1/collateral-return/plan"
 _POSITIONS_PLAN_PATH = "/v1/positions/plan"
-_SUBMIT_PATH = "/v1/collateral-return/submit"
 _POSITIONS_SUBMIT_PATH = "/v1/positions/plan/submit"
 _METADATA = "Collateral return"
-
-_MISSING_API_KEY_MESSAGE = (
-    "Collateral return execution requires a Builder API Key or Relayer API Key. "
-    "Pass api_key= when constructing the client."
-)
 
 
 async def plan_collateral_return(ctx: AsyncSecureClientContext) -> CollateralReturnPlanResponse:
     _require_supported_wallet_type(ctx.wallet_type)
-    data = await ctx.combos.post_json(
-        _PLAN_PATH, json={"wallet": str(ctx.wallet)}, timeout=_REQUEST_TIMEOUT
+    data = await ctx.predictions.post_json(
+        _POSITIONS_PLAN_PATH,
+        json={"wallet": str(ctx.wallet), "operation": "collateral_return", "scope": "combo"},
+        timeout=_REQUEST_TIMEOUT,
     )
     return CollateralReturnPlanResponse.parse_response(data)
 
 
 def plan_collateral_return_sync(ctx: SyncSecureClientContext) -> CollateralReturnPlanResponse:
     _require_supported_wallet_type(ctx.wallet_type)
-    data = ctx.combos.post_json(
-        _PLAN_PATH, json={"wallet": str(ctx.wallet)}, timeout=_REQUEST_TIMEOUT
+    data = ctx.predictions.post_json(
+        _POSITIONS_PLAN_PATH,
+        json={"wallet": str(ctx.wallet), "operation": "collateral_return", "scope": "combo"},
+        timeout=_REQUEST_TIMEOUT,
     )
     return CollateralReturnPlanResponse.parse_response(data)
 
@@ -117,7 +114,7 @@ async def plan_directional_collateral_return(
 ) -> DirectionalCollateralReturnPlanResponse:
     _require_supported_wallet_type(ctx.wallet_type)
     scope = CollateralReturnScope.DIRECTIONAL
-    data = await ctx.combos.post_json(
+    data = await ctx.predictions.post_json(
         _POSITIONS_PLAN_PATH,
         json=build_directional_plan_request(wallet=str(ctx.wallet), scope=scope),
         timeout=_REQUEST_TIMEOUT,
@@ -130,7 +127,7 @@ def plan_directional_collateral_return_sync(
 ) -> DirectionalCollateralReturnPlanResponse:
     _require_supported_wallet_type(ctx.wallet_type)
     scope = CollateralReturnScope.DIRECTIONAL
-    data = ctx.combos.post_json(
+    data = ctx.predictions.post_json(
         _POSITIONS_PLAN_PATH,
         json=build_directional_plan_request(wallet=str(ctx.wallet), scope=scope),
         timeout=_REQUEST_TIMEOUT,
@@ -169,7 +166,9 @@ async def plan_directional_split(
     body = _build_directional_split_plan_request(
         ctx, max_spend=max_spend, condition_id=condition_id
     )
-    data = await ctx.combos.post_json(_POSITIONS_PLAN_PATH, json=body, timeout=_REQUEST_TIMEOUT)
+    data = await ctx.predictions.post_json(
+        _POSITIONS_PLAN_PATH, json=body, timeout=_REQUEST_TIMEOUT
+    )
     return _parse_directional_plan(data, CollateralReturnScope.DIRECTIONAL_SPLIT)
 
 
@@ -182,7 +181,7 @@ def plan_directional_split_sync(
     body = _build_directional_split_plan_request(
         ctx, max_spend=max_spend, condition_id=condition_id
     )
-    data = ctx.combos.post_json(_POSITIONS_PLAN_PATH, json=body, timeout=_REQUEST_TIMEOUT)
+    data = ctx.predictions.post_json(_POSITIONS_PLAN_PATH, json=body, timeout=_REQUEST_TIMEOUT)
     return _parse_directional_plan(data, CollateralReturnScope.DIRECTIONAL_SPLIT)
 
 
@@ -216,8 +215,6 @@ def _prepare_submission(
     ctx: AsyncSecureClientContext | SyncSecureClientContext,
     plan: CollateralReturnPlanResponse | DirectionalCollateralReturnPlanResponse,
 ) -> _PlanSubmission:
-    if ctx.api_key is None:
-        raise UserInputError(_MISSING_API_KEY_MESSAGE)
     _require_supported_wallet_type(ctx.wallet_type)
     _require_plan_matches_client(plan, wallet=ctx.wallet, chain_id=ctx.environment_config.chain_id)
     if isinstance(plan, CollateralReturnPlanResponse):
@@ -249,11 +246,6 @@ def _prepare_submission(
         calls=[TransactionCall(to=call.to, data=call.data, value=0) for call in plan.router_calls],
         safe_multisend=safe_multisend,
     )
-
-
-def _submit_path(submission: _PlanSubmission) -> str:
-    # Combo plans stay on the collateral return route.
-    return _SUBMIT_PATH if submission.scope is None else _POSITIONS_SUBMIT_PATH
 
 
 def build_collateral_return_submit_request(
@@ -299,8 +291,8 @@ async def _submit_plan(
         safe_multisend=submission.safe_multisend,
     )
     try:
-        data = await ctx.combos.post_json(
-            _submit_path(submission),
+        data = await ctx.predictions.post_json(
+            _POSITIONS_SUBMIT_PATH,
             json=build_collateral_return_submit_request(submission, envelope),
             timeout=_REQUEST_TIMEOUT,
         )
@@ -315,8 +307,8 @@ async def _submit_plan(
             nonce=nonce,
             deadline=_deposit_wallet_deadline(envelope),
         )
-        data = await ctx.combos.post_json(
-            _submit_path(submission),
+        data = await ctx.predictions.post_json(
+            _POSITIONS_SUBMIT_PATH,
             json=build_collateral_return_submit_request(submission, envelope),
             timeout=_REQUEST_TIMEOUT,
         )
@@ -333,8 +325,8 @@ def _submit_plan_sync(
         safe_multisend=submission.safe_multisend,
     )
     try:
-        data = ctx.combos.post_json(
-            _submit_path(submission),
+        data = ctx.predictions.post_json(
+            _POSITIONS_SUBMIT_PATH,
             json=build_collateral_return_submit_request(submission, envelope),
             timeout=_REQUEST_TIMEOUT,
         )
@@ -349,8 +341,8 @@ def _submit_plan_sync(
             nonce=nonce,
             deadline=_deposit_wallet_deadline(envelope),
         )
-        data = ctx.combos.post_json(
-            _submit_path(submission),
+        data = ctx.predictions.post_json(
+            _POSITIONS_SUBMIT_PATH,
             json=build_collateral_return_submit_request(submission, envelope),
             timeout=_REQUEST_TIMEOUT,
         )

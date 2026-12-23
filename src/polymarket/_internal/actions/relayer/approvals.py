@@ -35,9 +35,8 @@ def build_get_trading_approvals_state_spec(
 ) -> RequestSpec[TradingApprovalsState]:
     wallet_address = _normalize_wallet(wallet)
     return RequestSpec(
-        service="data",
         method="GET",
-        path="/v2/approvals",
+        path="/v1/wallets/approvals",
         params=build_data_params({"user": wallet_address}),
         parse=lambda payload: parse_data_envelope(
             payload,
