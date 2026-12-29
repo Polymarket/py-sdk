@@ -8,7 +8,7 @@ from unittest.mock import patch
 import httpx
 import pytest
 
-from polymarket import ApiKeyCreds, AsyncSecureClient
+from polymarket import ApiKeyCreds, AsyncSecureClient, TickTable, round_to_valid_price
 from polymarket._internal.actions.orders.context import resolve_rounding_config
 from polymarket._internal.actions.orders.market import (
     _compute_market_order_amounts,
@@ -19,6 +19,7 @@ from polymarket._internal.actions.orders.market import (
 from polymarket._internal.actions.orders.market_data import PlatformFeeInfo
 from polymarket.clients._transport import AsyncTransport
 from polymarket.errors import UserInputError
+from polymarket.models.types import OrderSide
 
 PRIVATE_KEY = "0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80"
 SIGNER_ADDRESS = "0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266"
@@ -465,3 +466,26 @@ def test_market_sell_amounts_are_exact() -> None:
         amount=Decimal("180"), price=Decimal("0.54"), side="SELL", tick_size=Decimal("0.01")
     )
     assert (maker, taker) == (180_000_000, 97_200_000)
+
+
+def test_signed_market_price_rounds_onto_the_tick_table_in_the_user_favour() -> None:
+    table = TickTable.parse_response(
+        {
+            "ranges": [
+                {"start": "0", "end": "0.1", "increment": "0.001"},
+                {"start": "0.1", "end": "0.9", "increment": "0.01"},
+                {"start": "0.9", "end": "1", "increment": "0.001"},
+            ]
+        }
+    )
+    sides: tuple[OrderSide, ...] = ("BUY", "SELL")
+    for tick in range(1, 1000):
+        price = Decimal(tick) / 1000
+        for side in sides:
+            maker, taker = _compute_market_order_amounts(
+                amount=Decimal(25), price=price, side=side, tick_size=Decimal("0.001")
+            )
+            dollars, shares = (maker, taker) if side == "BUY" else (taker, maker)
+            assert round_to_valid_price(
+                Decimal(dollars) / Decimal(shares), table, side=side
+            ) == round_to_valid_price(price, table, side=side)

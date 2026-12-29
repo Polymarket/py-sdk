@@ -8,6 +8,7 @@ from polymarket._internal.actions.orders.context import (
     resolve_order_exchange_address,
     resolve_rounding_config,
     validate_price_on_tick_grid,
+    validate_price_on_tick_table,
 )
 from polymarket._internal.actions.orders.market_data import MarketInfo
 from polymarket._internal.actions.orders.math import (
@@ -88,10 +89,10 @@ async def prepare_limit_order_draft(
 ) -> OrderDraft:
     metadata = await ctx.order_metadata.resolve_market(ctx, token_id=params.asset_id)
     try:
-        price = validate_price_on_tick_grid(params.price, metadata.tick_size, "price")
+        price = _validate_limit_price(params.price, metadata)
     except UserInputError:
         metadata = await ctx.order_metadata.fetch_current_market(ctx, token_id=params.asset_id)
-        price = validate_price_on_tick_grid(params.price, metadata.tick_size, "price")
+        price = _validate_limit_price(params.price, metadata)
     return _build_limit_order_draft(ctx, params, price=price, metadata=metadata)
 
 
@@ -100,11 +101,17 @@ def prepare_limit_order_draft_sync(
 ) -> OrderDraft:
     metadata = ctx.order_metadata.resolve_market(ctx, token_id=params.asset_id)
     try:
-        price = validate_price_on_tick_grid(params.price, metadata.tick_size, "price")
+        price = _validate_limit_price(params.price, metadata)
     except UserInputError:
         metadata = ctx.order_metadata.fetch_current_market(ctx, token_id=params.asset_id)
-        price = validate_price_on_tick_grid(params.price, metadata.tick_size, "price")
+        price = _validate_limit_price(params.price, metadata)
     return _build_limit_order_draft(ctx, params, price=price, metadata=metadata)
+
+
+def _validate_limit_price(price: Decimal, metadata: MarketInfo) -> Decimal:
+    if metadata.tick_table is not None:
+        return validate_price_on_tick_table(price, metadata.tick_table, "price")
+    return validate_price_on_tick_grid(price, metadata.tick_size, "price")
 
 
 def _build_limit_order_draft(

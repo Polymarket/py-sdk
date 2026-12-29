@@ -21,6 +21,7 @@ from polymarket.models.gamma.common import (
     parse_sequence,
     parse_string_sequence,
 )
+from polymarket.models.tick_table import TickTable
 from polymarket.models.types import (
     ClobRewardId,
     ConditionId,
@@ -252,6 +253,14 @@ class MarketTrading(BaseModel):
     minimum_tick_size: Decimal | None = Field(
         default=None,
         validation_alias="minimumTickSize",
+        description=(
+            "Finest price step. With a tick table, not every multiple of it is a valid price."
+        ),
+    )
+    tick_table: TickTable | None = Field(
+        default=None,
+        validation_alias="tickTable",
+        description="Price steps by range. Without one, minimum_tick_size applies at every price.",
     )
     seconds_delay: int | None = Field(
         default=None,
@@ -623,6 +632,7 @@ class Market(BaseModel):
             "trading": {
                 "minimum_order_size": data.get("orderMinSize"),
                 "minimum_tick_size": data.get("orderPriceMinTickSize"),
+                "tick_table": data.get("tickTable"),
                 "seconds_delay": data.get("secondsDelay"),
                 "taker_delay_ms": data.get("takerDelayMs"),
                 "fees_enabled": data.get("feesEnabled"),

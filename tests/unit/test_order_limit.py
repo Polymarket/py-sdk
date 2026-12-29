@@ -325,3 +325,59 @@ def test_prepare_limit_order_draft_rejects_price_outside_unit_range() -> None:
 
     with pytest.raises(UserInputError, match="between"):
         asyncio.run(run())
+
+
+_TICK_TABLE = {
+    "ranges": [
+        {"start": "0", "end": "0.1", "increment": "0.001"},
+        {"start": "0.1", "end": "0.9", "increment": "0.01"},
+        {"start": "0.9", "end": "1", "increment": "0.001"},
+    ]
+}
+
+
+def test_prepare_limit_order_draft_refreshes_a_cached_flat_tick_once() -> None:
+    flat = _market_routes()
+    tapered = _market_routes(tick_size=0.001)
+    tapered[f"/clob-markets/{_CONDITION_ID}"]["tick_table"] = _TICK_TABLE
+    fetches = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal fetches
+        path = request.url.path
+        if path.startswith("/clob-markets/"):
+            fetches += 1
+        routes = flat if fetches <= 1 else tapered
+        return httpx.Response(200, json=routes[path], request=request)
+
+    async def run() -> list[tuple[int, int]]:
+        client = await _make_client()
+        try:
+            _install_public_clob(client, httpx.MockTransport(handler))
+            amounts: list[tuple[int, int]] = []
+            for price in ("0.5", "0.053", "0.947"):
+                params = validate_limit_order_params(
+                    asset_id=_CTF_ASSET_ID, price=price, size="10.01", side="BUY"
+                )
+                draft = await prepare_limit_order_draft(client._ctx, params)
+                amounts.append((draft.offered_amount, draft.requested_amount))
+            assert fetches == 2
+
+            params = validate_limit_order_params(
+                asset_id=_CTF_ASSET_ID, price="0.523", size="10", side="BUY"
+            )
+            with pytest.raises(
+                UserInputError,
+                match=r"price 0\.523 must be a multiple of 0\.01, the tick size from 0\.1 to 0\.9",
+            ):
+                await prepare_limit_order_draft(client._ctx, params)
+            assert fetches == 3
+            return amounts
+        finally:
+            await client.close()
+
+    assert asyncio.run(run()) == [
+        (5_005_000, 10_010_000),
+        (530_530, 10_010_000),
+        (9_479_470, 10_010_000),
+    ]

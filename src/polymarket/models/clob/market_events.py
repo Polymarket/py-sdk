@@ -20,6 +20,7 @@ from polymarket.models.clob._validators import (
     parse_order_book_hash,
 )
 from polymarket.models.clob.order_book import OrderBookLevel
+from polymarket.models.tick_table import TickTable
 from polymarket.models.types import (
     ClobAssetId,
     ConditionId,
@@ -239,6 +240,10 @@ class MarketTickSizeChangePayload(BaseModel):
     asset_id: ClobAssetId = Field(validation_alias=AliasChoices("asset_id", "token_id"))
     old_tick_size: Decimal | None = None
     new_tick_size: Decimal
+    tick_table: TickTable | None = Field(
+        default=None,
+        description="Price steps by range. Without one, new_tick_size applies at every price.",
+    )
     timestamp: datetime | None = None
 
     @computed_field
@@ -314,6 +319,12 @@ class NewMarketPayload(BaseModel):
     line: Decimal | None = None
     game_start_time: datetime | None = None
     order_price_min_tick_size: Decimal | None = None
+    tick_table: TickTable | None = Field(
+        default=None,
+        description=(
+            "Price steps by range. Without one, order_price_min_tick_size applies at every price."
+        ),
+    )
     group_item_title: str | None = None
     taker_base_fee: Decimal | None = None
     fees_enabled: bool | None = None
