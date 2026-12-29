@@ -49,6 +49,7 @@
 ## Platform Invariants
 
 - A market's minimum tick size may become finer, such as `0.01` to `0.001`, but it cannot become coarser, such as `0.001` to `0.01`. SDK caching and recovery logic may rely on this monotonic behavior and should not add defensive handling for tick-size coarsening.
+- A market with a tick table has one price step per price range, and its minimum tick size is the finest of them. A table can only change in a way that keeps every valid price valid, so SDK caching and recovery logic may treat it like a tick-size refinement.
 - When a Perps order is submitted with a client order ID, every corresponding private order update echoes that same client order ID. SDK order-placement workflows may rely on this invariant for pre-acknowledgement correlation.
 
 ## Client Sync/Async Design

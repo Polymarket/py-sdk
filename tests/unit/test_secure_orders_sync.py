@@ -198,6 +198,30 @@ def test_protected_market_buy_rounds_shares_down_on_the_sync_client() -> None:
     assert signed.taker_amount == 181_818_100
 
 
+def test_limit_order_refreshes_a_cached_flat_tick_to_a_tick_table() -> None:
+    captured: list[httpx.Request] = []
+    routes = _public_routes()
+    market_path = f"/clob-markets/{_CONDITION_ID}"
+
+    with _make_client() as client:
+        _install_clob(client, _routed_handler(captured, routes))
+        client.create_limit_order(token_id="8501497", price="0.5", size="10", side="BUY")
+        routes[market_path]["mts"] = 0.001
+        routes[market_path]["tick_table"] = {
+            "ranges": [
+                {"start": "0", "end": "0.1", "increment": "0.001"},
+                {"start": "0.1", "end": "0.9", "increment": "0.01"},
+                {"start": "0.9", "end": "1", "increment": "0.001"},
+            ]
+        }
+        signed = client.create_limit_order(token_id="8501497", price="0.053", size="10", side="BUY")
+        with pytest.raises(UserInputError, match=r"price 0\.523 must be a multiple of 0\.01"):
+            client.create_limit_order(token_id="8501497", price="0.523", size="10", side="BUY")
+
+    assert (signed.maker_amount, signed.taker_amount) == (530_000, 10_000_000)
+    assert [request.url.path for request in captured].count(market_path) == 3
+
+
 @pytest.mark.parametrize("order_type", ["FAK", "FOK"])
 @pytest.mark.parametrize(("amount", "max_spend"), [("1", None), ("100", "1")])
 def test_protected_buy_refreshes_unsafe_cached_tick(

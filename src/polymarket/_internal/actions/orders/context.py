@@ -5,6 +5,7 @@ from polymarket._internal.actions.orders.math import decimal_places
 from polymarket._internal.environment import EnvironmentConfig
 from polymarket._internal.protocol import is_v2_position_id
 from polymarket.errors import UnexpectedResponseError, UserInputError
+from polymarket.models.tick_table import TickTable, find_tick_range
 from polymarket.types import EvmAddress
 
 
@@ -59,6 +60,20 @@ def validate_price_on_tick_grid(price: Decimal, tick_size: Decimal, field: str) 
     return price
 
 
+def validate_price_on_tick_table(price: Decimal, tick_table: TickTable, field: str) -> Decimal:
+    """Validate a user-supplied order price against the step of the tick table
+    range it falls in and return it unchanged."""
+    if price <= 0 or price >= 1:
+        raise UserInputError(f"{field} must be greater than 0 and less than 1.")
+    tick_range = find_tick_range(price, tick_table)
+    if price % tick_range.increment != 0:
+        raise UserInputError(
+            f"{field} {price} must be a multiple of {tick_range.increment}, the tick size "
+            f"from {tick_range.start} to {tick_range.end}."
+        )
+    return price
+
+
 def resolve_exchange_address(config: EnvironmentConfig, neg_risk: bool) -> EvmAddress:
     return EvmAddress(config.neg_risk_exchange if neg_risk else config.standard_exchange)
 
@@ -78,4 +93,5 @@ __all__ = [
     "resolve_order_exchange_address",
     "resolve_rounding_config",
     "validate_price_on_tick_grid",
+    "validate_price_on_tick_table",
 ]

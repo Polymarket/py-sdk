@@ -313,6 +313,7 @@ from polymarket.models.perps.results import (
 )
 from polymarket.models.perps.twaps import PerpsTwap, PerpsTwapAccepted, PerpsTwapId, PerpsTwapStatus
 from polymarket.models.rfq import ComboMarket, ComboMarketOutcome, ComboMarketOutcomes
+from polymarket.models.tick_table import TickRange, TickTable
 from polymarket.models.trading import (
     Erc20TradingApproval,
     Erc1155TradingApproval,
@@ -526,7 +527,9 @@ __all__ = [
     "RewardPayoutNotificationPayload",
     "RewardsPercentages",
     "SignedOrder",
+    "TickRange",
     "TickSize",
+    "TickTable",
     "TotalUserEarning",
     "TransactionOutcome",
     "UserEarning",

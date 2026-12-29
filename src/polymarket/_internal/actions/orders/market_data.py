@@ -8,6 +8,7 @@ from polymarket._internal.actions.orders.types import BYTES32_ZERO
 from polymarket._internal.validation import require_nonempty, validate_builder_code
 from polymarket.errors import RequestRejectedError, UnexpectedResponseError, UserInputError
 from polymarket.models.clob.builder import BuilderFeeRates
+from polymarket.models.tick_table import TickTable, parse_tick_table
 from polymarket.models.types import (
     ClobAssetId,
     ConditionId,
@@ -41,6 +42,7 @@ class MarketInfo:
     neg_risk: bool
     tick_size: Decimal
     token_ids: frozenset[ClobAssetId]
+    tick_table: TickTable | None = None
 
     @property
     def asset_ids(self) -> frozenset[ClobAssetId]:
@@ -249,6 +251,7 @@ def _parse_market_info(data: object) -> MarketInfo:
         neg_risk=raw_neg_risk,
         tick_size=_parse_tick_size_value(payload.get("mts"), "clob-markets 'mts'"),
         token_ids=frozenset(asset_ids),
+        tick_table=parse_tick_table(payload.get("tick_table")),
     )
 
 
